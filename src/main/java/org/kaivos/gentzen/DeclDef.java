@@ -31,8 +31,7 @@ public sealed interface DeclDef {
     public record RuleDefinition(String name, Expression body, Token start, Token stop) implements DeclDef {
         @Override
         public void register(Namespace namespace) throws DeclarationException, CompilationException {
-            //System.out.println(name + " = " + body.toGentzen());
-            namespace.addRuleDef(name, body);
+            namespace.addRuleDef(this);
         }
         @Override
         public Token getStart() {
@@ -62,7 +61,7 @@ public sealed interface DeclDef {
     public record ExportDecl(Map<String, ExportType> names, Token start, Token stop) implements DeclDef {
         @Override
         public void register(Namespace namespace) throws DeclarationException, CompilationException {
-            namespace.addExports(names);
+            namespace.addExports(this);
         }
         @Override
         public Token getStart() {

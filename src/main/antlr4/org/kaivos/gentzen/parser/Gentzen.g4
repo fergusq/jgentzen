@@ -113,7 +113,8 @@ simpleType returns [ExpressionType typ] :
     | '_|_' {$typ = new ExpressionType.Bottom();}
     | '!' IDENT {$typ = new ExpressionType.Atomic($IDENT.text);}
     | name=IDENT {$typ = new ExpressionType.CustomType($name.text);}
-    | '?' IDENT {$typ = new ExpressionType.TypeVar($IDENT.text, 0);};
+    | '?' IDENT {$typ = new ExpressionType.TypeVar($IDENT.text, false, 0);}
+    | '*' IDENT {$typ = new ExpressionType.TypeVar($IDENT.text, true, 0);};
 
 expression returns [Expression expr = null] :
     (expressionTermLeft '+' {$expr = $expressionTermLeft.expr;})?

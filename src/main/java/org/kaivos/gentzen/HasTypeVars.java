@@ -9,7 +9,7 @@ import java.util.Map;
 import java.util.stream.Stream;
 
 public interface HasTypeVars<T> {
-    public T withInstance(int instance);
+    public T withInstance(long instance);
     public T substitute(
         Map<ExpressionType.TypeVar, ? extends ExpressionType> substitutions
     );
@@ -18,7 +18,7 @@ public interface HasTypeVars<T> {
     public static <K, T extends HasTypeVars<? extends T>> Map<
         K,
         T
-    > mapWithInstance(Map<K, T> map, int instance) {
+    > mapWithInstance(Map<K, T> map, long instance) {
         return map
             .entrySet()
             .stream()
@@ -30,7 +30,7 @@ public interface HasTypeVars<T> {
 
     public static <T extends HasTypeVars<? extends T>> List<T> listWithInstance(
         Collection<T> list,
-        int instance
+        long instance
     ) {
         return list
             .stream()
@@ -40,7 +40,7 @@ public interface HasTypeVars<T> {
 
     public static <T extends HasTypeVars<? extends T>> Stream<T> streamWithInstance(
         Collection<T> list,
-        int instance
+        long instance
     ) {
         return list.stream().map(i -> i.withInstance(instance));
     }

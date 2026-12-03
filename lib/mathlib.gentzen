@@ -1,0 +1,29 @@
+<- "stdlib";
+<- "iolib";
+
+# Basic arithmetics
+add : () / ($1(|\|), $2(|\|) |- $3(|\|));
+sub : () / ($1(|\|), $2(|\|) |- $3(|\|));
+mul : () / ($1(|\|), $2(|\|) |- $3(|\|));
+div : () / ($1(|\|), $2(|\|) |- $3(|\|));
+mod : () / ($1(|\|), $2(|\|) |- $3(|\|));
+pow : () / ($1(|\|), $2(|\|) |- $3(|\|));
+
+# Missing pred
+pred : () / ($1(|\|) |- $2(|\|));
+
+# cmp with only two premises, first premise for "equal", second for "not equal"
+eq : (*a |- *b; *a |- *b) / ($1(|\|), $2(|\|), *a |- *b);
+eq = [then, else / a, b] cmp a b else then else;
+
+# cmp with only two premises, first premise for "less than", second for "not less than"
+lt : (*a |- *b; *a |- *b) / ($1(|\|), $2(|\|), *a |- *b);
+lt = [then, else / a, b] cmp a b then else else;
+
+# cmp with only two premises, first premise for "greater than", second for "not greater than"
+gt : (*a |- *b; *a |- *b) / ($1(|\|), $2(|\|), *a |- *b);
+gt = [then, else / a, b] cmp a b else else then;
+
+outnat : () / ($1(iosys), $2(|\|) |- $3(++));
+
+-> add sub mul div mod pow pred eq lt gt outnat;

@@ -34,9 +34,10 @@ public class GentzenDocument {
 
     public GentzenDocument(String uri, String text) {
         this.uri = uri;
-        this.namespace = new MetaNamespace().getNamespace(uri);
-        this.namespace.addSearchPath(Path.of("/home/iikka/Projektit/gentzen/jgentzen/lib"));
-        this.namespace.addSearchPath(Path.of("/home/iikka/Projektit/gentzen/jgentzen/tests"));
+        var metaNamespace = new MetaNamespace();
+        metaNamespace.getCompilerOptions().addSearchPath(Path.of("/home/iikka/Projektit/gentzen/jgentzen/lib"));
+        metaNamespace.getCompilerOptions().addSearchPath(Path.of("/home/iikka/Projektit/gentzen/jgentzen/tests"));
+        this.namespace = metaNamespace.getNamespace(uri);
         this.namespace.loadText(text);
         this.lines = text.split("\n");
     }

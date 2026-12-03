@@ -1,7 +1,7 @@
 package org.kaivos.gentzen;
 
 import java.util.stream.Collectors;
-
+import java.util.ArrayDeque;
 import java.util.Map;
 import java.util.stream.Collector;
 
@@ -30,5 +30,36 @@ public final class Utils {
             }
         }
         return result;
+    }
+
+    public static String formatScheme(String scheme) {
+        var builder = new StringBuilder();
+        var lines = scheme.split("\n");
+        var indentStack = new ArrayDeque<Integer>();
+        indentStack.push(0);
+        for (var line : lines) {
+            line = line.strip();
+            var indent = indentStack.peek();
+            builder.append(" ".repeat(indent));
+            builder.append(line);
+            builder.append("\n");
+            loop: for (int i = 0; i < line.length(); i++) {
+                switch (line.charAt(i)) {
+                    case '(':
+                    case '[':
+                    case '{':
+                        indentStack.push(indent + i + 1);
+                        break;
+                    case ')':
+                    case ']':
+                    case '}':
+                        indentStack.pop();
+                        break;
+                    case ';':
+                        break loop;
+                }
+            }
+        }
+        return builder.toString();
     }
 }

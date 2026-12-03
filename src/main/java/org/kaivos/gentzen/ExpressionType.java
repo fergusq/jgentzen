@@ -3,11 +3,10 @@ package org.kaivos.gentzen;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import static java.util.stream.Collectors.toSet;
-import java.util.stream.Stream;
 
 import org.kaivos.gentzen.exceptions.ExpressionTypeUnificationException;
 import org.kaivos.gentzen.exceptions.KindCheckException;
@@ -21,7 +20,30 @@ public sealed interface ExpressionType extends Type, HasTypeVars<ExpressionType>
         return toGentzen();
     }
 
-    Set<TypeVar> getTypeVars();
+    java.util.List<ExpressionType> getChildren();
+
+    default Set<TypeVar> getTypeVars() {
+        var result = new HashSet<TypeVar>();
+        getChildren().stream().map(ExpressionType::getTypeVars).forEach(result::addAll);
+        return result;
+    }
+
+    /**
+     * For each custom type in this type, returns if it's negated an odd amount (false) or an even amount (true) of times.
+     * This is used to determine if type aliases such as t := ~ t break positivity.
+     */
+    default Map<PossibleCustomType, Boolean> getCustomTypesAndPositivity() {
+        var result = new HashMap<PossibleCustomType, Boolean>();
+        getChildren().stream()
+            .map(ExpressionType::getCustomTypesAndPositivity)
+            .forEach(childResult -> childResult.forEach((k, v) -> result.merge(k, v, (a, b) -> a && b)));
+        return result;
+    }
+
+    default boolean isVariadic() {
+        return getChildren().stream().map(ExpressionType::isVariadic).reduce(false, (a, b) -> a || b);
+    }
+
     ExpressionType substitute(Map<TypeVar, ? extends ExpressionType> substitutions);
     ExpressionType substituteTypeParams(Map<String, ? extends ExpressionType> substitutions);
 
@@ -36,7 +58,7 @@ public sealed interface ExpressionType extends Type, HasTypeVars<ExpressionType>
         }
     }
 
-    default ExpressionType withInstance(int instance) {
+    default ExpressionType withInstance(long instance) {
         Map<TypeVar, ExpressionType> typeVars = getTypeVars()
             .stream()
             .map(v -> Map.entry(v, v.withInstance(instance)))
@@ -67,21 +89,33 @@ public sealed interface ExpressionType extends Type, HasTypeVars<ExpressionType>
         return result;
     }
 
-    public record TypeVar(String name, int instance) implements ExpressionType {
-        public TypeVar withInstance(int newInstance) {
+    public record TypeVar(String name, boolean variadic, long instance) implements ExpressionType {
+        public TypeVar withInstance(long newInstance) {
             if (instance == 0) {
-                return new TypeVar(name, newInstance);
+                return new TypeVar(name, variadic, newInstance);
             } else {
                 return this;
             }
         }
         @Override
         public String toGentzen() {
-            return "?" + name + (instance != 0 ? "."+instance : "");
+            if (variadic) {
+                return "*" + name + (instance != 0 ? "."+instance : "");
+            } else {
+                return "?" + name + (instance != 0 ? "."+instance : "");
+            }
+        }
+        @Override
+        public java.util.List<ExpressionType> getChildren() {
+	        return java.util.List.of();
         }
         @Override
         public Set<TypeVar> getTypeVars() {
             return Set.of(this);
+        }
+        @Override
+        public boolean isVariadic() {
+            return variadic;
         }
         @Override
         public ExpressionType substitute(Map<TypeVar, ? extends ExpressionType> substitutions) {
@@ -99,11 +133,29 @@ public sealed interface ExpressionType extends Type, HasTypeVars<ExpressionType>
         public Map<TypeVar, ExpressionType> unify(ExpressionType other, Scope scope) throws ExpressionTypeUnificationException {
             if (other.equals(this)) {
                 return Map.of();
-            } else if (instance == 0 && other instanceof TypeVar tv && tv.instance != 0) {
-                return Map.of(tv, this);
-            } else if (other.getTypeVars().contains(this) || instance == 0) {
+            } else if (other.getTypeVars().contains(this)) {
+                // recursive case not handled
+                // this might cause problems with high-order types
+                // certainly something like ?t == ident ?t should unify, if ident t := t
+                throw new ExpressionTypeUnificationException(this, other);
+            } else if (instance == 0) {
+                // instance 0 means that
+                // this this is a type variable of the same rule we are currently type checking
+                // it cannot be bound, but we can bind other if it's not an instance 0 typevar
+                if (other instanceof TypeVar tv && tv.instance != 0 && tv.variadic == this.variadic) {
+                    return Map.of(tv, this);
+                }
+                throw new ExpressionTypeUnificationException(this, other);
+            } else if (variadic) {
+                // we are a variadic type variable (e.g. we are *a inside $1(*a))
+                // we can ONLY unify with other variadic type variables
+                if (other instanceof TypeVar tv && tv.variadic) {
+                    return Map.of(this, other);
+                }
                 throw new ExpressionTypeUnificationException(this, other);
             }
+
+            // instance != 0, so we can unify
             return Map.of(this, other);
         }
         @Override
@@ -128,8 +180,14 @@ public sealed interface ExpressionType extends Type, HasTypeVars<ExpressionType>
             return "(" + toGentzen() + ")";
         }
         @Override
-        public Set<TypeVar> getTypeVars() {
-            return type.getTypeVars();
+        public java.util.List<ExpressionType> getChildren() {
+	        return java.util.List.of(type);
+        }
+        @Override
+        public Map<PossibleCustomType, Boolean> getCustomTypesAndPositivity() {
+            var result = new HashMap<>(type.getCustomTypesAndPositivity());
+            result.replaceAll((_, v) -> !v);
+            return result;
         }
         @Override
         public ExpressionType substitute(Map<TypeVar, ? extends ExpressionType> substitutions) {
@@ -143,8 +201,8 @@ public sealed interface ExpressionType extends Type, HasTypeVars<ExpressionType>
         public Map<TypeVar, ExpressionType> unify(ExpressionType other, Scope scope) throws ExpressionTypeUnificationException {
             if (other instanceof TypeVar tv) {
                 return tv.unify(this, scope);
-            } else if (other instanceof CustomType ct) {
-                return ct.unify(this, scope);
+            } else if (other instanceof CustomType || other instanceof Apply) {
+                return other.unify(this, scope);
             } else if (other instanceof Not t) {
                 return type.unify(t.type, scope);
             } else {
@@ -168,8 +226,8 @@ public sealed interface ExpressionType extends Type, HasTypeVars<ExpressionType>
             return "(" + toGentzen() + ")";
         }
         @Override
-        public Set<TypeVar> getTypeVars() {
-            return Stream.concat(left.getTypeVars().stream(), right.getTypeVars().stream()).collect(toSet());
+        public java.util.List<ExpressionType> getChildren() {
+	        return java.util.List.of(left, right);
         }
         @Override
         public ExpressionType substitute(Map<TypeVar, ? extends ExpressionType> substitutions) {
@@ -183,8 +241,8 @@ public sealed interface ExpressionType extends Type, HasTypeVars<ExpressionType>
         public Map<TypeVar, ExpressionType> unify(ExpressionType other, Scope scope) throws ExpressionTypeUnificationException {
             if (other instanceof TypeVar tv) {
                 return tv.unify(this, scope);
-            } else if (other instanceof CustomType ct) {
-                return ct.unify(this, scope);
+            } else if (other instanceof CustomType || other instanceof Apply) {
+                return other.unify(this, scope);
             } else if (other instanceof And t) {
                 return mergeUnification(left.unify(t.left, scope), right.unify(t.right, scope), scope);
             } else {
@@ -209,8 +267,8 @@ public sealed interface ExpressionType extends Type, HasTypeVars<ExpressionType>
             return "(" + toGentzen() + ")";
         }
         @Override
-        public Set<TypeVar> getTypeVars() {
-            return Stream.concat(left.getTypeVars().stream(), right.getTypeVars().stream()).collect(toSet());
+        public java.util.List<ExpressionType> getChildren() {
+	        return java.util.List.of(left, right);
         }
         @Override
         public ExpressionType substitute(Map<TypeVar, ? extends ExpressionType> substitutions) {
@@ -224,8 +282,8 @@ public sealed interface ExpressionType extends Type, HasTypeVars<ExpressionType>
         public Map<TypeVar, ExpressionType> unify(ExpressionType other, Scope scope) throws ExpressionTypeUnificationException {
             if (other instanceof TypeVar tv) {
                 return tv.unify(this, scope);
-            } else if (other instanceof CustomType ct) {
-                return ct.unify(this, scope);
+            } else if (other instanceof CustomType || other instanceof Apply) {
+                return other.unify(this, scope);
             } else if (other instanceof Or t) {
                 return mergeUnification(left.unify(t.left, scope), right.unify(t.right, scope), scope);
             } else {
@@ -250,8 +308,8 @@ public sealed interface ExpressionType extends Type, HasTypeVars<ExpressionType>
             return "(" + toGentzen() + ")";
         }
         @Override
-        public Set<TypeVar> getTypeVars() {
-            return type.getTypeVars();
+        public java.util.List<ExpressionType> getChildren() {
+	        return java.util.List.of(type);
         }
         @Override
         public ExpressionType substitute(Map<TypeVar, ? extends ExpressionType> substitutions) {
@@ -265,8 +323,8 @@ public sealed interface ExpressionType extends Type, HasTypeVars<ExpressionType>
         public Map<TypeVar, ExpressionType> unify(ExpressionType other, Scope scope) throws ExpressionTypeUnificationException {
             if (other instanceof TypeVar tv) {
                 return tv.unify(this, scope);
-            } else if (other instanceof CustomType ct) {
-                return ct.unify(this, scope);
+            } else if (other instanceof CustomType || other instanceof Apply) {
+                return other.unify(this, scope);
             } else if (other instanceof Maybe t) {
                 return type.unify(t.type, scope);
             } else {
@@ -286,8 +344,8 @@ public sealed interface ExpressionType extends Type, HasTypeVars<ExpressionType>
             return "|\\|";
         }
         @Override
-        public Set<TypeVar> getTypeVars() {
-            return Set.of();
+        public java.util.List<ExpressionType> getChildren() {
+	        return java.util.List.of();
         }
         @Override
         public ExpressionType substitute(Map<TypeVar, ? extends ExpressionType> substitutions) {
@@ -301,8 +359,8 @@ public sealed interface ExpressionType extends Type, HasTypeVars<ExpressionType>
         public Map<TypeVar, ExpressionType> unify(ExpressionType other, Scope scope) throws ExpressionTypeUnificationException {
             if (other instanceof TypeVar tv) {
                 return tv.unify(this, scope);
-            } else if (other instanceof CustomType ct) {
-                return ct.unify(this, scope);
+            } else if (other instanceof CustomType || other instanceof Apply) {
+                return other.unify(this, scope);
             } else if (other instanceof Nat) {
                 return Map.of();
             } else {
@@ -321,8 +379,8 @@ public sealed interface ExpressionType extends Type, HasTypeVars<ExpressionType>
             return "++";
         }
         @Override
-        public Set<TypeVar> getTypeVars() {
-            return Set.of();
+        public java.util.List<ExpressionType> getChildren() {
+	        return java.util.List.of();
         }
         @Override
         public ExpressionType substitute(Map<TypeVar, ? extends ExpressionType> substitutions) {
@@ -336,8 +394,8 @@ public sealed interface ExpressionType extends Type, HasTypeVars<ExpressionType>
         public Map<TypeVar, ExpressionType> unify(ExpressionType other, Scope scope) throws ExpressionTypeUnificationException {
             if (other instanceof TypeVar tv) {
                 return tv.unify(this, scope);
-            } else if (other instanceof CustomType ct) {
-                return ct.unify(this, scope);
+            } else if (other instanceof CustomType || other instanceof Apply) {
+                return other.unify(this, scope);
             } else if (other instanceof Unit) {
                 return Map.of();
             } else {
@@ -356,8 +414,8 @@ public sealed interface ExpressionType extends Type, HasTypeVars<ExpressionType>
             return "_|_";
         }
         @Override
-        public Set<TypeVar> getTypeVars() {
-            return Set.of();
+        public java.util.List<ExpressionType> getChildren() {
+	        return java.util.List.of();
         }
         @Override
         public ExpressionType substitute(Map<TypeVar, ? extends ExpressionType> substitutions) {
@@ -371,8 +429,8 @@ public sealed interface ExpressionType extends Type, HasTypeVars<ExpressionType>
         public Map<TypeVar, ExpressionType> unify(ExpressionType other, Scope scope) throws ExpressionTypeUnificationException {
             if (other instanceof TypeVar tv) {
                 return tv.unify(this, scope);
-            } else if (other instanceof CustomType ct) {
-                return ct.unify(this, scope);
+            } else if (other instanceof CustomType || other instanceof Apply) {
+                return other.unify(this, scope);
             } else if (other instanceof Bottom) {
                 return Map.of();
             } else {
@@ -395,8 +453,8 @@ public sealed interface ExpressionType extends Type, HasTypeVars<ExpressionType>
             return "(" + toGentzen() + ")";
         }
         @Override
-        public Set<TypeVar> getTypeVars() {
-            return type.getTypeVars();
+        public java.util.List<ExpressionType> getChildren() {
+	        return java.util.List.of(type);
         }
         @Override
         public ExpressionType substitute(Map<TypeVar, ? extends ExpressionType> substitutions) {
@@ -410,8 +468,8 @@ public sealed interface ExpressionType extends Type, HasTypeVars<ExpressionType>
         public Map<TypeVar, ExpressionType> unify(ExpressionType other, Scope scope) throws ExpressionTypeUnificationException {
             if (other instanceof TypeVar tv) {
                 return tv.unify(this, scope);
-            } else if (other instanceof CustomType ct) {
-                return ct.unify(this, scope);
+            } else if (other instanceof CustomType || other instanceof Apply) {
+                return other.unify(this, scope);
             } else if (other instanceof List t) {
                 return type.unify(t.type, scope);
             } else {
@@ -435,8 +493,8 @@ public sealed interface ExpressionType extends Type, HasTypeVars<ExpressionType>
             return "(" + toGentzen() + ")";
         }
         @Override
-        public Set<TypeVar> getTypeVars() {
-            return type.getTypeVars();
+        public java.util.List<ExpressionType> getChildren() {
+	        return java.util.List.of(type);
         }
         @Override
         public ExpressionType substitute(Map<TypeVar, ? extends ExpressionType> substitutions) {
@@ -450,8 +508,8 @@ public sealed interface ExpressionType extends Type, HasTypeVars<ExpressionType>
         public Map<TypeVar, ExpressionType> unify(ExpressionType other, Scope scope) throws ExpressionTypeUnificationException {
             if (other instanceof TypeVar tv) {
                 return tv.unify(this, scope);
-            } else if (other instanceof CustomType ct) {
-                return ct.unify(this, scope);
+            } else if (other instanceof CustomType || other instanceof Apply) {
+                return other.unify(this, scope);
             } else if (other instanceof Box t) {
                 return type.unify(t.type, scope);
             } else {
@@ -471,8 +529,8 @@ public sealed interface ExpressionType extends Type, HasTypeVars<ExpressionType>
             return "!" + name;
         }
         @Override
-        public Set<TypeVar> getTypeVars() {
-            return Set.of();
+        public java.util.List<ExpressionType> getChildren() {
+	        return java.util.List.of();
         }
         @Override
         public ExpressionType substitute(Map<TypeVar, ? extends ExpressionType> substitutions) {
@@ -486,8 +544,8 @@ public sealed interface ExpressionType extends Type, HasTypeVars<ExpressionType>
         public Map<TypeVar, ExpressionType> unify(ExpressionType other, Scope scope) throws ExpressionTypeUnificationException {
             if (other instanceof TypeVar tv) {
                 return tv.unify(this, scope);
-            } else if (other instanceof CustomType ct) {
-                return ct.unify(this, scope);
+            } else if (other instanceof CustomType || other instanceof Apply) {
+                return other.unify(this, scope);
             } else if (other instanceof Atomic t && name.equals(t.name())) {
                 return Map.of();
             } else {
@@ -500,11 +558,13 @@ public sealed interface ExpressionType extends Type, HasTypeVars<ExpressionType>
         }
     }
 
-    public sealed interface PossibleCustomType permits Apply, CustomType {
+    public sealed interface PossibleCustomType extends ExpressionType permits Apply, CustomType {
         boolean isCustomType(String name);
+        Optional<String> getCustomTypeName();
+        Optional<ExpressionType> applyAlias(Scope scope);
     }
 
-    public record Apply(ExpressionType highOrderType, ExpressionType arg) implements ExpressionType, PossibleCustomType {
+    public record Apply(ExpressionType highOrderType, ExpressionType arg) implements PossibleCustomType {
         @Override
         public String toGentzen() {
             return highOrderType.toParensGentzen() + " " + arg.toParensGentzen();
@@ -514,8 +574,12 @@ public sealed interface ExpressionType extends Type, HasTypeVars<ExpressionType>
             return "(" + toGentzen() + ")";
         }
         @Override
-        public Set<TypeVar> getTypeVars() {
-            return Stream.concat(highOrderType.getTypeVars().stream(), arg.getTypeVars().stream()).collect(toSet());
+        public java.util.List<ExpressionType> getChildren() {
+	        return java.util.List.of(highOrderType, arg);
+        }
+        @Override
+        public Map<PossibleCustomType, Boolean> getCustomTypesAndPositivity() {
+            return Map.of(this, true);
         }
         @Override
         public ExpressionType substitute(Map<TypeVar, ? extends ExpressionType> substitutions) {
@@ -568,7 +632,7 @@ public sealed interface ExpressionType extends Type, HasTypeVars<ExpressionType>
             }
             return new FullApplication(type, args);
         }
-        private Optional<ExpressionType> applyAlias(Scope scope) {
+        public Optional<ExpressionType> applyAlias(Scope scope) {
             var thisFull = getFullApplication();
             if (thisFull.highOrderType instanceof CustomType ct) {
                 var resolvedType = scope.resolveType(ct.name);
@@ -617,9 +681,17 @@ public sealed interface ExpressionType extends Type, HasTypeVars<ExpressionType>
         public boolean isCustomType(String name) {
             return highOrderType instanceof PossibleCustomType pct && pct.isCustomType(name);
         }
+        @Override
+        public Optional<String> getCustomTypeName() {
+            if (highOrderType instanceof PossibleCustomType pct) {
+                return pct.getCustomTypeName();
+            } else {
+                return Optional.empty();
+            }
+        }
     }
 
-    public record CustomType(String name) implements ExpressionType, PossibleCustomType {
+    public record CustomType(String name) implements PossibleCustomType {
         @Override
         public String toGentzen() {
             return name;
@@ -629,8 +701,12 @@ public sealed interface ExpressionType extends Type, HasTypeVars<ExpressionType>
             return name;
         }
         @Override
-        public Set<TypeVar> getTypeVars() {
-            return Set.of();
+        public java.util.List<ExpressionType> getChildren() {
+	        return java.util.List.of();
+        }
+        @Override
+        public Map<PossibleCustomType, Boolean> getCustomTypesAndPositivity() {
+            return Map.of(this, true);
         }
         @Override
         public ExpressionType substitute(Map<TypeVar, ? extends ExpressionType> substitutions) {
@@ -642,12 +718,11 @@ public sealed interface ExpressionType extends Type, HasTypeVars<ExpressionType>
         }
         @Override
         public Map<TypeVar, ExpressionType> unify(ExpressionType other, Scope scope) throws ExpressionTypeUnificationException {
-            if (other instanceof CustomType ct) {
-                if (this.name.equals(ct.name())) {
-                    return Map.of();
-                }
+            if (other instanceof CustomType ct && this.name.equals(ct.name())) {
+                return Map.of();
+            } else if (other instanceof PossibleCustomType pct) {
                 var thisAliasApplied = applyAlias(scope);
-                var otherAliasApplied = ct.applyAlias(scope);
+                var otherAliasApplied = pct.applyAlias(scope);
                 if (thisAliasApplied.isPresent() && otherAliasApplied.isPresent()) {
                     try {
                         return thisAliasApplied.get().unify(other, scope);
@@ -665,14 +740,14 @@ public sealed interface ExpressionType extends Type, HasTypeVars<ExpressionType>
                 var aliasApplied = applyAlias(scope);
                 if (aliasApplied.isPresent()) {
                     return aliasApplied.get().unify(other, scope);
-                } else if (other instanceof TypeVar tv) {
-                    return tv.unify(this, scope);
+                } else if (other instanceof TypeVar) {
+                    return other.unify(this, scope);
                 } else {
                     throw new ExpressionTypeUnificationException(this, other);
                 }
             }
         }
-        private Optional<ExpressionType> applyAlias(Scope scope) {
+        public Optional<ExpressionType> applyAlias(Scope scope) {
             var resolvedType = scope.resolveType(name);
             if (resolvedType.isPresent() && resolvedType.get() instanceof TypeAlias alias && alias.getParams().size() == 0) {
                 return alias.body();
@@ -709,6 +784,10 @@ public sealed interface ExpressionType extends Type, HasTypeVars<ExpressionType>
         @Override
         public boolean isCustomType(String name) {
             return this.name.equals(name);
+        }
+        @Override
+        public Optional<String> getCustomTypeName() {
+            return Optional.of(name);
         }
     }
 }

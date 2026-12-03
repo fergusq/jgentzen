@@ -5,6 +5,13 @@ import static java.util.stream.Collectors.toList;
 import java.util.List;
 import java.util.Optional;
 
+/**
+*
+* TypeAlias
+* @param name Name of the alias
+* @param params Type parameters of the alias
+* @param body Contains the value of the type alias, or is empty if this is an opaque ??? type
+ */
 public record TypeAlias(
     String name,
     List<String> params,

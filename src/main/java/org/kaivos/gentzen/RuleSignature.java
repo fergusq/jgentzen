@@ -1,6 +1,7 @@
 package org.kaivos.gentzen;
 
 import static java.util.stream.Collectors.joining;
+import static java.util.stream.Collectors.toMap;
 import static java.util.stream.Collectors.toSet;
 import static org.kaivos.gentzen.Utils.fromEntries;
 
@@ -21,7 +22,7 @@ public record RuleSignature(java.util.List<Sequent> above, Sequent below) implem
     public String toGentzen() {
         return "(" + above.stream().map(Sequent::toGentzen).collect(joining("; ")) + ") / (" + below.toGentzen() + ")";
     }
-    public RuleSignature withInstance(int instance) {
+    public RuleSignature withInstance(long instance) {
         return new RuleSignature(
             above.stream().map(s -> s.withInstance(instance)).toList(),
             below.withInstance(instance)
@@ -70,7 +71,7 @@ public record RuleSignature(java.util.List<Sequent> above, Sequent below) implem
 
     public static record ContextVarParameter(ContextVar var, Boolean input) implements HasTypeVars<ContextVarParameter> {
 		@Override
-		public ContextVarParameter withInstance(int instance) {
+		public ContextVarParameter withInstance(long instance) {
 			return new ContextVarParameter(var.withInstance(instance), input);
 		}
 
@@ -84,12 +85,12 @@ public record RuleSignature(java.util.List<Sequent> above, Sequent below) implem
             return new ContextVarParameter(var.substituteTypeParams(substitutions), input);
 		}
     }
-    public static record ContextVar(String name, int instance) implements HasTypeVars<ContextVar> {
+    public static record ContextVar(String name, long instance) implements HasTypeVars<ContextVar> {
         public String toGentzen() {
             return "*" + name + (instance != 0 ? "." + instance : "");
         }
 
-        public ContextVar withInstance(int newInstance) {
+        public ContextVar withInstance(long newInstance) {
             if (instance == 0) {
                 return new ContextVar(name, newInstance);
             } else {
@@ -110,7 +111,7 @@ public record RuleSignature(java.util.List<Sequent> above, Sequent below) implem
 
     public static record SequentParameter(ExpressionType type, Boolean input) implements HasTypeVars<SequentParameter> {
 		@Override
-		public SequentParameter withInstance(int instance) {
+		public SequentParameter withInstance(long instance) {
 			return new SequentParameter(type.withInstance(instance), input);
 		}
 
@@ -142,11 +143,50 @@ public record RuleSignature(java.util.List<Sequent> above, Sequent below) implem
                 return strings.stream().collect(joining(", "));
             }).collect(joining(" |- ")).strip();
         }
-        public Sequent withInstance(int instance) {
+        public Sequent withInstance(long instance) {
             return new Sequent(
                 HasTypeVars.mapWithInstance(numberedParams, instance),
                 HasTypeVars.mapWithInstance(boundParams, instance),
                 HasTypeVars.listWithInstance(contextVars, instance)
+            );
+        }
+        /**
+        * Perform variadic arguments expansion if necessary
+        * This will change numbered params, e.g.
+        * if args are a b c and params are $1(?a), $2(*b) -> params will become $1(?a), $2(?b/1), $3(?b/2)
+        * @param numExpanded how many parameters to replace the variadic params with
+        * @return the expanded sequent
+        */
+        public Sequent expandVariadic(long numExpanded) {
+            var newNumberedParams = new HashMap<Integer, SequentParameter>();
+            var j = 1;
+            for (var i = 0; i < numberedParams.size(); i++) {
+                if (numberedParams.get(i+1).type().isVariadic()) {
+                    for (var k = 0; k < numExpanded; k++) {
+                        // subtitute variadic type vars (such as *a)
+                        // with normal type vars (such as ?a/1)
+                        // where the number is the number of this argument,
+                        // so that each one gets its own type var
+                        var suffix = "/" + j;
+                        var typeVarSubstitutions = numberedParams.get(i+1)
+                            .type()
+                            .getTypeVars()
+                            .stream()
+                            .filter(tv -> tv.variadic())
+                            .collect(toMap(
+                                tv -> tv,
+                                tv -> new ExpressionType.TypeVar(tv.name() + suffix, false, tv.instance())
+                            ));
+                        newNumberedParams.put(j++, numberedParams.get(i+1).substitute(typeVarSubstitutions));
+                    }
+                } else {
+                    newNumberedParams.put(j++, numberedParams.get(i+1));
+                }
+            }
+            return new Sequent(
+                newNumberedParams,
+                boundParams,
+                contextVars
             );
         }
         public Sequent substitute(SequentUnificationResult substitutions, Scope scope, boolean noContextVars) throws ExpressionTypeUnificationException {
@@ -214,7 +254,7 @@ public record RuleSignature(java.util.List<Sequent> above, Sequent below) implem
                     || !otherNumberedParams.keySet().containsAll(thisNumberedParams.keySet())) {
                     throw new SequentUnificationException("numbered parameters mismatch", this, other);
                 }
-                if (thisContextVars.size() > 1| otherContextVars.size() > 1) {
+                if (thisContextVars.size() > 1 || otherContextVars.size() > 1) {
                     throw new SequentUnificationException("cannot unify multiple contexts", this, other);
                 }
                 if (!thisBoundParams.keySet().containsAll(otherBoundParams.keySet()) && thisContextVars.size() == 0
@@ -278,6 +318,11 @@ public record RuleSignature(java.util.List<Sequent> above, Sequent below) implem
             return ans;
         }
         public void kindCheck(Scope scope) throws KindCheckException {
+            for (var i = 0; i < numberedParams.size(); i++) {
+                if (!numberedParams.containsKey(i+1)) {
+                    throw new KindCheckException("the sequent " + toGentzen() + " is missing the numbered parameter $" + i);
+                }
+            }
             for (var param : numberedParams.values()) {
                 param.kindCheck(scope);
             }
@@ -297,16 +342,23 @@ public record RuleSignature(java.util.List<Sequent> above, Sequent below) implem
             for (var entry : other.contextUnification().entrySet()) {
                 var cvar = entry.getKey();
                 var unification = entry.getValue();
-                contextUnification.compute(cvar, (k, v) -> v == null ? unification : unifyContextVar(v, unification));
+                if (contextUnification.containsKey(cvar)) {
+                    var result = new HashMap<>(contextUnification.get(cvar));
+                    for (var entry2 : unification.entrySet()) {
+                        if (!result.containsKey(entry2.getKey())) {
+                            result.put(entry2.getKey(), entry2.getValue());
+                        } else {
+                            var subs = entry2.getValue().type().unify(result.get(entry2.getKey()).type(), scope);
+                            result.put(entry2.getKey(), entry2.getValue().substitute(subs));
+                            typeUnification = ExpressionType.mergeUnification(typeUnification, subs, scope);
+                        }
+                    }
+                    contextUnification.put(cvar, result);
+                } else {
+                    contextUnification.put(cvar, unification);
+                }
             }
             return new SequentUnificationResult(typeUnification, contextUnification);
-        }
-        private static Map<String, SequentParameter> unifyContextVar(Map<String, SequentParameter> v1, Map<String, SequentParameter> v2) {
-            var result = new HashMap<>(v1);
-            for (var entry : v2.entrySet()) {
-                result.compute(entry.getKey(), (k, v) -> v == null ? entry.getValue() : entry.getValue());  // TODO: no unification
-            }
-            return result;
         }
     }
 }

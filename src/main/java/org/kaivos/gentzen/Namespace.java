@@ -6,6 +6,7 @@ import static java.util.stream.Collectors.toMap;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.HashMap;
@@ -36,6 +37,7 @@ import org.kaivos.gentzen.parser.GentzenParser;
 public class Namespace {
     public static class MetaNamespace {
         private HashMap<String, Namespace> namespaces = new HashMap<>();
+        private CompilerOptions compilerOptions = new CompilerOptions();
 
         public Namespace getNamespace(String name) {
             if (namespaces.containsKey(name)) {
@@ -50,13 +52,16 @@ public class Namespace {
         public boolean hasNamespace(String name) {
             return namespaces.containsKey(name);
         }
+
+        public CompilerOptions getCompilerOptions() {
+            return compilerOptions;
+        }
     }
 
     public static record DefinedDeclDef<I>(DeclDef declDef, I instance) {}
 
     private String name;
     private MetaNamespace metaNamespace;
-    private ArrayList<Path> searchPaths;
     private HashMap<String, DefinedDeclDef<Rule>> definedRules;
     private HashMap<String, DefinedDeclDef<DefinedType>> definedTypes;
     private ArrayList<DefinedDeclDef<Typeclass>> typeclasses;
@@ -68,7 +73,6 @@ public class Namespace {
     private Namespace(String name, MetaNamespace metaNamespace) {
         this.name = name;
         this.metaNamespace = metaNamespace;
-        searchPaths = new ArrayList<>();
         definedRules = new HashMap<>();
         definedTypes = new HashMap<>();
         typeclasses = new ArrayList<>();
@@ -81,18 +85,20 @@ public class Namespace {
     public void addRuleDecl(DeclDef.RuleDeclaration decl) throws DuplicateException {
         var rule = new Rule(decl.name(), decl.signature());
         if (definedRules.containsKey(rule.getName())) {
-            throw new DuplicateException("duplicate declaration of " + rule.getName());
+            throw new DuplicateException(decl, "duplicate declaration of " + rule.getName());
         }
         definedRules.put(rule.getName(), new DefinedDeclDef<Rule>(decl, rule));
     }
 
-    public void addRuleDef(String name, Expression body) throws MissingException, DuplicateException, TypeCheckException {
+    public void addRuleDef(DeclDef.RuleDefinition def) throws MissingException, DuplicateException, TypeCheckException {
+        var name = def.name();
+        var body = def.body();
         if (!definedRules.containsKey(name)) {
-            throw new MissingException("definition of undeclared rule " + name);
+            throw new MissingException(def, "definition of undeclared rule " + name);
         }
         var rule = definedRules.get(name);
         if (rule.instance().getBody().isPresent()) {
-            throw new DuplicateException("duplicate definition of " + name);
+            throw new DuplicateException(def, "duplicate definition of " + name);
         }
         rule.instance().setBody(body);
         body.typeCheck(toScope(), rule.instance().getSignature());
@@ -100,17 +106,17 @@ public class Namespace {
 
     public void addTypeAlias(DeclDef.TypeAliasDecl decl) throws DuplicateException {
         if (definedTypes.containsKey(decl.alias().name())) {
-            throw new DuplicateException("duplicate definition of type " + decl.alias().name());
+            throw new DuplicateException(decl, "duplicate definition of type " + decl.alias().name());
         }
         definedTypes.put(decl.alias().name(), new DefinedDeclDef<DefinedType>(decl, decl.alias()));
     }
 
     public void addTypeclass(DeclDef.TypeclassDecl decl) throws DeclarationException, CompilationException {
         if (definedTypes.containsKey(decl.typeclass().name())) {
-            throw new DuplicateException("duplicate definition of type " + decl.typeclass().name());
+            throw new DuplicateException(decl, "duplicate definition of type " + decl.typeclass().name());
         }
         if (!decl.typeclass().exports().containsKey(decl.typeclass().name())) {
-            throw new DeclarationException("typeclass " + decl.typeclass().name() + " does not export its own type");
+            throw new DeclarationException(decl, "typeclass " + decl.typeclass().name() + " does not export its own type");
         }
         definedTypes.put(decl.typeclass().name(), new DefinedDeclDef<DefinedType>(decl, decl.typeclass()));
         typeclasses.add(new DefinedDeclDef<>(decl, decl.typeclass()));
@@ -121,10 +127,10 @@ public class Namespace {
         var allRules = decl.typeclass().classRules();
         for (var cutEliminationRule : decl.typeclass().cutEliminationRules()) {
             if (!allRules.containsKey(cutEliminationRule.primaryRule())) {
-                throw new MissingException("cut elimination rule " + cutEliminationRule.nameToGentzen() + " refers to an undeclared class rule " + cutEliminationRule.primaryRule());
+                throw new MissingException(decl, "cut elimination rule " + cutEliminationRule.nameToGentzen() + " refers to an undeclared class rule " + cutEliminationRule.primaryRule());
             }
             if (!allRules.containsKey(cutEliminationRule.secondaryRule())) {
-                throw new MissingException("cut elimination rule " + cutEliminationRule.nameToGentzen() + " refers to an undeclared class rule " + cutEliminationRule.secondaryRule());
+                throw new MissingException(decl, "cut elimination rule " + cutEliminationRule.nameToGentzen() + " refers to an undeclared class rule " + cutEliminationRule.secondaryRule());
             }
             var primaryRule = allRules.get(cutEliminationRule.primaryRule());
             var secondaryRule = allRules.get(cutEliminationRule.secondaryRule());
@@ -136,7 +142,7 @@ public class Namespace {
             for (var i : primaryRule.below().numberedParams().keySet().stream().sorted().toList()) {
                 if (i == cutEliminationRule.primaryArg()) {
                     if (primaryRule.below().numberedParams().get(i).input()) {
-                        throw new DeclarationException("cannot cut an input parameter of a primary rule: " + cutEliminationRule.primaryRule() + " $" + cutEliminationRule.primaryArg());
+                        throw new DeclarationException(decl, "cannot cut an input parameter of a primary rule: " + cutEliminationRule.primaryRule() + " $" + cutEliminationRule.primaryArg());
                     }
                     continue;
                 } else {
@@ -146,7 +152,7 @@ public class Namespace {
             for (var i : secondaryRule.below().numberedParams().keySet().stream().sorted().toList()) {
                 if (i == cutEliminationRule.secondaryArg()) {
                     if (!secondaryRule.below().numberedParams().get(i).input()) {
-                        throw new DeclarationException("cannot cut an output parameter of a secondary rule: " + cutEliminationRule.secondaryRule() + " $" + cutEliminationRule.secondaryArg());
+                        throw new DeclarationException(decl, "cannot cut an output parameter of a secondary rule: " + cutEliminationRule.secondaryRule() + " $" + cutEliminationRule.secondaryArg());
                     }
                     continue;
                 } else {
@@ -171,28 +177,27 @@ public class Namespace {
 
         // Add exported rules to the namespace
         for (var classRule : decl.typeclass().classRules().entrySet()) {
-            System.out.println(classRule.getKey() + " : " + classRule.getValue().toGentzen());
             // TODO: exports only partially handled
             // non-exported names still cause duplicate errors since their names are not mangled
             if (definedRules.containsKey(classRule.getKey())) {
-                throw new DuplicateException("duplicate declaration of " + classRule.getKey());
+                throw new DuplicateException(decl, "duplicate declaration of " + classRule.getKey());
             }
 
             if (decl.typeclass().exports().containsKey(classRule.getKey())) {
                 var exportType = decl.typeclass().exports().get(classRule.getKey());
                 if (exportType == ExportType.PRIMARY || exportType == ExportType.SECONDARY) {
-                    throw new DeclarationException("primary and secondary rule exports are not yet implemented");
+                    throw new DeclarationException(decl, "primary and secondary rule exports are not yet implemented");
                 }
                 var substitutions = decl.typeclass().getParams().stream()
                     .filter(param -> param instanceof DefinedType.TypeParam.ParamWithKind p && p.canBeRepresentedAsDefinedType())
                     .map(param -> (DefinedType.TypeParam.ParamWithKind) param)
-                    .collect(toMap(param -> param.name(), param -> new ExpressionType.TypeVar(param.name(), 0)));
+                    .collect(toMap(param -> param.name(), param -> new ExpressionType.TypeVar(param.name(), false, 0)));
                 try {
-                var signature = classRule.getValue().substituteTypeParams(substitutions);
-                definedRules.put(
-                    classRule.getKey(),
-                    new DefinedDeclDef<Rule>(decl, new Rule(classRule.getKey(), signature))
-                );
+                    var signature = classRule.getValue().substituteTypeParams(substitutions);
+                    definedRules.put(
+                        classRule.getKey(),
+                        new DefinedDeclDef<Rule>(decl, new Rule(classRule.getKey(), signature))
+                    );
                 } catch (ExpressionTypeUnificationException ex) {
                     throw new CompilationException(ex);
                 }
@@ -200,7 +205,8 @@ public class Namespace {
         }
     }
 
-    public void addExports(Map<String, ExportType> exports) throws DeclarationException {
+    public void addExports(DeclDef.ExportDecl decl) throws DeclarationException {
+        var exports = decl.names();
         var missing = exports.keySet().stream()
             .filter(e ->
                 !definedRules.containsKey(e)
@@ -208,10 +214,10 @@ public class Namespace {
             )
             .toList();
         if (missing.size() > 0) {
-            throw new MissingException("cannot export undefined symbol(s): " + missing.stream().collect(joining(", ")));
+            throw new MissingException(decl, "cannot export undefined symbol(s): " + missing.stream().collect(joining(", ")));
         }
         if (exports.values().stream().filter(t -> t == ExportType.PRIMARY || t == ExportType.SECONDARY).count() > 0) {
-            throw new DeclarationException("primary and secondary rule exports are not yet implemented");
+            throw new DeclarationException(decl, "primary and secondary rule exports are not yet implemented");
         }
         this.exportedSymbols.putAll(exports);
     }
@@ -227,7 +233,6 @@ public class Namespace {
         importedFiles.put(file, importedNamespace);
 
         if (!alreadyLoaded) {
-            importedNamespace.searchPaths.addAll(searchPaths);
             return importedNamespace.loadFile(file);
         } else {
             return true;
@@ -245,7 +250,7 @@ public class Namespace {
     public boolean loadFile(String file) {
         Path target = Path.of(file + ".gentzen");
         Path rawSchemeTarget = Path.of(file + ".ss");
-        for (var path : searchPaths) {
+        for (var path : metaNamespace.getCompilerOptions().getSearchPaths()) {
             var resolved = path.resolve(target);
             var resolvedRawScheme = path.resolve(rawSchemeTarget);
             if (Files.isRegularFile(resolved)) {
@@ -262,7 +267,7 @@ public class Namespace {
         }
 
         // not found
-        System.err.println("failed to load " + file + ": not found in any of the search paths " + searchPaths.toString());
+        System.err.println("failed to load " + file + ": not found in any of the search paths " + metaNamespace.getCompilerOptions().getSearchPaths().toString());
         return false;
     }
 
@@ -312,13 +317,13 @@ public class Namespace {
                 try {
                     decldef.register(this);
                 } catch (CompilationException ex) {
-                    System.err.println(ex.getLocation(location) + ": " + ex.getMessage() + (ex.getCause() != null ? ": " + ex.getCause().getMessage() : ""));
-                    //ex.printStackTrace();
+                    System.err.println("[" + name + "] " + ex.getLocation(location) + ": " + ex.getMessage() + (ex.getCause() != null ? ": " + ex.getCause().getMessage() : ""));
+                    ex.printStackTrace();
                     success = false;
                     errors.add(ex);
                 } catch (DeclarationException ex) {
-                    System.err.println(location + ": " + ex.getMessage());
-                    //ex.printStackTrace();
+                    System.err.println("[" + name + "] " + location + ": " + ex.getMessage());
+                    ex.printStackTrace();
                     success = false;
                     errors.add(new CompilationException(ex.getMessage(), decldef.getStart(), decldef.getStop()));
                 }
@@ -328,20 +333,89 @@ public class Namespace {
         }
 
         var scope = toScope();
+
+        try {
+            success = kindCheckTypeAliases(success, scope);
+            success = kindCheckRules(success, scope);
+            success = kindCheckTypeclasses(success, scope);
+        } catch (DeclarationException ex) {
+            var dd = ex.getDeclDef();
+            if (ex.getCause() instanceof CompilationException ce) {
+                System.err.println("[" + name + "] " + ce.getLocation(dd.getStart().toString()) + ": error while type checking " + dd + ": " + ex.getMessage());
+                ex.printStackTrace();
+                success = false;
+                if (ce.getStart().isEmpty()) {
+                    ce = new CompilationException(ex, dd.getStart(), dd.getStop());
+                }
+                errors.add(ce);
+            } else {
+                System.err.println("[" + name + "] " + dd.getStart().toString() + ": " + ex.getMessage());
+                ex.printStackTrace();
+                success = false;
+                errors.add(new CompilationException(ex.getMessage(), dd.getStart(), dd.getStop()));
+            }
+        }
+
+        return success;
+    }
+
+    private boolean kindCheckTypeAliases(boolean success, Scope scope) throws DeclarationException {
+        if (!metaNamespace.getCompilerOptions().hasFlag(CompilerFlag.NO_POSITIVITY_CHECK)) {
+            for (DefinedDeclDef<DefinedType> dt : definedTypes.values()) {
+                if (dt.instance() instanceof TypeAlias alias) {
+                    if (alias.body().isPresent()) {
+                        var visited = new HashSet<String>();
+                        var toVisit = new ArrayDeque<Map.Entry<? extends ExpressionType, Boolean>>();
+                        toVisit.push(Map.entry(alias.body().get(), true));
+                        while (!toVisit.isEmpty()) {
+                            var etb = toVisit.pop();
+                            var type = etb.getKey();
+
+                            // guard
+                            if (type instanceof ExpressionType.PossibleCustomType pct
+                                && pct.getCustomTypeName().isPresent()) {
+                                if (visited.contains(pct.getCustomTypeName().get())) {
+                                    continue;
+                                } else {
+                                    visited.add(pct.getCustomTypeName().get());
+                                }
+                            }
+
+                            var positivity = etb.getValue();
+                            var childTypes = new HashMap<>(type.getCustomTypesAndPositivity());
+                            childTypes.entrySet().forEach(toVisit::push); // push all
+                            childTypes.replaceAll((k, v) -> positivity ? v : !v);
+                            childTypes.values().removeIf(v -> v); // leave falses
+                            for (var negatedChildType : childTypes.keySet()) {
+                                if (negatedChildType.isCustomType(alias.name())) {
+                                    throw new DeclarationException(
+                                        dt.declDef(),
+                                        "positivity check of \"" + alias.name()
+                                        + "\" failed: type alias contains a negation of itself: " + type.toGentzen()
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return success;
+    }
+
+    private boolean kindCheckRules(boolean success, Scope scope) throws DeclarationException {
         for (DefinedDeclDef<Rule> dr : definedRules.values()) {
             if (dr.declDef() instanceof DeclDef.TypeclassDecl) continue; // These are checked below
             try {
                 dr.instance().getSignature().kindCheck(scope);
             } catch (CompilationException ex) {
-                System.err.println(ex.getLocation(dr.declDef().getStart().toString()) + ": error while type checking " + dr.instance().getName() + ": " + ex.getMessage());
-                ex.printStackTrace();
-                success = false;
-                if (ex.getStart().isEmpty()) {
-                    ex = new CompilationException(ex, dr.declDef().getStart(), dr.declDef().getStop());
-                }
-                errors.add(ex);
+                throw new DeclarationException(dr.declDef(), ex);
             }
         }
+        return success;
+    }
+
+    private boolean kindCheckTypeclasses(boolean success, Scope scope) throws DeclarationException {
         for (var dtc : typeclasses) {
             var typeclassScope = new Scope(
                 scope,
@@ -358,29 +432,11 @@ public class Namespace {
                 try {
                     classRule.kindCheck(typeclassScope);
                 } catch (CompilationException ex) {
-                    System.err.println(ex.getLocation(dtc.declDef().getStart().toString()) + ": error while type checking " + dtc.instance().getName() + ": " + ex.getMessage());
-                    ex.printStackTrace();
-                    success = false;
-                    if (ex.getStart().isEmpty()) {
-                        ex = new CompilationException(ex, dtc.declDef().getStart(), dtc.declDef().getStop());
-                    }
-                    errors.add(ex);
+                    throw new DeclarationException(dtc.declDef(), ex);
                 }
             }
         }
-
         return success;
-    }
-
-    public void addSearchPath(Path path, Path... paths) {
-        searchPaths.add(path);
-        for (var p : paths) {
-            searchPaths.add(p);
-        }
-    }
-
-    public List<Path> getSearchPaths() {
-        return searchPaths;
     }
 
     public Map<String, DefinedDeclDef<Rule>> getDefinedRules() {
@@ -435,7 +491,7 @@ public class Namespace {
         }
         lines.add("(library (" + name + ")");
         lines.add("  (export " + exports + ")");
-        lines.add("  (import (rnrs) " + importedFiles.keySet().stream().map(n -> "(" + n + ")").collect(joining(" ")) + ")");
+        lines.add("  (import (rnrs) (gentzen) " + importedFiles.keySet().stream().map(n -> "(" + n + ")").collect(joining(" ")) + ")");
         lines.add("");
         lines.addAll(rawScheme);
         if (rawScheme.size() > 0) {
@@ -572,20 +628,29 @@ public class Namespace {
     }
 
     public static class DeclarationException extends Exception {
-        public DeclarationException(String message) {
+        private DeclDef dd;
+        public DeclarationException(DeclDef dd, String message) {
             super(message);
+            this.dd = dd;
+        }
+        public DeclarationException(DeclDef dd, Throwable cause) {
+            super(cause);
+            this.dd = dd;
+        }
+        public DeclDef getDeclDef() {
+            return dd;
         }
     }
 
     public static class MissingException extends DeclarationException {
-        public MissingException(String message) {
-            super(message);
+        public MissingException(DeclDef dd, String message) {
+            super(dd, message);
         }
     }
 
     public static class DuplicateException extends DeclarationException {
-        public DuplicateException(String message) {
-            super(message);
+        public DuplicateException(DeclDef dd, String message) {
+            super(dd, message);
         }
     }
 }

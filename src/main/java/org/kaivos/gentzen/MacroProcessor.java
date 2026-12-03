@@ -79,8 +79,6 @@ public class MacroProcessor implements TokenSource {
 					}
 				}
 
-				System.err.println("Found macro at " + start + ".." + i + ".." + stop);
-
 				var macroTokens = new ArrayList<>(tokens.subList(start, stop));
 				for (int k = start; k <= stop && start < tokens.size(); k++) tokens.remove(start); // Removing shifts items so we always remove at start
 				i = start; // reset i

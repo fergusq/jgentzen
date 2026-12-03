@@ -4,15 +4,21 @@ import java.util.Map;
 import java.util.Optional;
 
 public class Scope {
+    public record Variable(String name, boolean input, ExpressionType type, boolean variadic) {
+        public Variable withInstance(long instance) {
+            return new Variable(name, input, type.withInstance(instance), variadic);
+        }
+    }
+
     private Optional<Scope> parent;
     private Map<String, RuleSignature> definedRules;
     private Map<String, DefinedType> definedTypes;
-    private Map<String, ExpressionType> boundVariables;
+    private Map<String, Variable> boundVariables;
 
     public Scope(
         Map<String, RuleSignature> definedRules,
         Map<String, DefinedType> definedTypes,
-        Map<String, ExpressionType> boundVariables
+        Map<String, Variable> boundVariables
     ) {
         this.parent = Optional.empty();
         this.definedRules = definedRules;
@@ -20,7 +26,12 @@ public class Scope {
         this.boundVariables = boundVariables;
     }
 
-    public Scope(Scope parent, Map<String, RuleSignature> definedRules, Map<String, DefinedType> definedTypes, Map<String, ExpressionType> boundVariables) {
+    public Scope(
+        Scope parent,
+        Map<String, RuleSignature> definedRules,
+        Map<String, DefinedType> definedTypes,
+        Map<String, Variable> boundVariables
+    ) {
         this.parent = Optional.of(parent);
         this.definedRules = definedRules;
         this.definedTypes = definedTypes;
@@ -35,7 +46,7 @@ public class Scope {
         }
     }
 
-    public Optional<ExpressionType> resolveVariable(String name) {
+    public Optional<Variable> resolveVariable(String name) {
         if (boundVariables.containsKey(name)) {
             return Optional.of(boundVariables.get(name).withInstance(nextCounter()));
         } else {
@@ -59,7 +70,7 @@ public class Scope {
         return definedTypes;
     }
 
-    public Map<String, ExpressionType> getBoundVariables() {
+    public Map<String, Variable> getBoundVariables() {
         return boundVariables;
     }
 
@@ -68,9 +79,9 @@ public class Scope {
         return "Scope[parent=" + parent + ", definedRules=" + definedRules + ", definedTypes" + definedTypes + ", boundVariables=" + boundVariables + "]";
     }
 
-    private static int COUNTER = 0;
+    private static long COUNTER = 0;
 
-    public static int nextCounter() {
+    public static long nextCounter() {
         if (COUNTER < 0) {
             throw new RuntimeException("Counter overflow");
         }
