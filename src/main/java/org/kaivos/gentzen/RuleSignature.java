@@ -11,10 +11,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import org.antlr.v4.runtime.Token;
 import org.kaivos.gentzen.ExpressionType.TypeVar;
 import org.kaivos.gentzen.exceptions.TypeUnificationException;
 import org.kaivos.gentzen.exceptions.KindCheckException;
 import org.kaivos.gentzen.exceptions.NotImplementedException;
+import org.kaivos.gentzen.exceptions.TypeCheckException;
 
 public record RuleSignature(java.util.List<Sequent> above, Sequent below) implements Type {
     @Override
@@ -26,6 +28,75 @@ public record RuleSignature(java.util.List<Sequent> above, Sequent below) implem
             above.stream().map(s -> s.withInstance(instance)).toList(),
             below.withInstance(instance)
         );
+    }
+    public RuleSignature expandVariadicForArgumentCount(long numberOfArgsIncludingPremises, long numArgsThatAreVariadicParams, String ruleName, Token start, Token stop) throws TypeCheckException {
+        var ruleNumberedParams = below.numberedParams();
+        // Perform variadic arguments expansion if necessary
+        // This will change numbered params, e.g.
+        // if args are a b c and params are $1(?a), $2(*b) -> params will become $1(?a), $2(?b/1), $3(?b/2)
+        var numVariadic = ruleNumberedParams.values().stream().filter(p -> p.type().isVariadic()).count();
+        var numNonVariadic = ruleNumberedParams.size() - numVariadic;
+        var numPremises = above.size();
+        if (numVariadic == 0) {
+            var numParams = ruleNumberedParams.size();
+            if (numberOfArgsIncludingPremises != numParams + numPremises) {
+                throw new TypeCheckException(
+                    "wrong number of arguments for \"" + ruleName
+                    + "\": expected " + (numParams + numPremises) + " ("
+                    + numParams + " parameters and "
+                    + numPremises + " above sequents),"
+                    + " but got total of " + numberOfArgsIncludingPremises,
+                    start, stop
+                );
+            }
+            return this;
+        } else {
+            var numVarArgs = numberOfArgsIncludingPremises - numPremises - numNonVariadic;
+            if (numVarArgs < 0) {
+                throw new TypeCheckException(
+                    "wrong number of arguments for \"" + ruleName
+                    + "\": expected at least " + (numNonVariadic + numPremises) + " ("
+                    + "at least " + numNonVariadic + " parameters and exactly "
+                    + numPremises + " above sequents),"
+                    + " but got total of " + numberOfArgsIncludingPremises,
+                    start, stop
+                );
+            } else if (numVarArgs % numVariadic != 0) {
+                throw new TypeCheckException(
+                    "wrong number of arguments for \"" + ruleName
+                    + "\": the rule has " + numVariadic + " variadic parameters,"
+                    + " so the number of arguments corresponding to the variadic parameters"
+                    + " must be divisible by " + numVariadic
+                    + ", but received " + numVarArgs + " arguments excluding non-variadic parameters",
+                    start, stop
+                );
+            } else {
+                if (numArgsThatAreVariadicParams == numVariadic && numVarArgs == numVariadic) {
+                    // all args are themselves variadic parameters AND there is one argument per parameter
+                    // no expansion needed, proceed normally
+                    return this;
+                } else if (numArgsThatAreVariadicParams == 0) {
+                    // no variadic variables as arguments, do expansion
+                    return new RuleSignature(
+                        above.stream().map(s -> s.expandVariadic(numVarArgs / numVariadic)).toList(),
+                        below.expandVariadic(numVarArgs / numVariadic)
+                    );
+                }
+                else {
+                    throw new TypeCheckException(
+                        "cannot mix variadic and non-variadic variables in the arguments to \""
+                        + ruleName + "\": expected exactly " + numVariadic + " variadic variables, got " + numArgsThatAreVariadicParams,
+                        start, stop
+                    );
+                }
+            }
+        }
+    }
+    public RuleSignature negateParameterBelow(int parameter) {
+        return new RuleSignature(above, below.negateParameter(parameter));
+    }
+    public RuleSignature swapForFreeVariable(int parameter, String variable) {
+        return new RuleSignature(above, below.swapForFreeVariable(parameter, variable));
     }
     public RuleSignature substituteSequentUnificationResult(SequentUnificationResult substitutions, Scope scope) throws TypeUnificationException {
         return substituteSequentUnificationResult(substitutions, scope, false);
@@ -64,10 +135,12 @@ public record RuleSignature(java.util.List<Sequent> above, Sequent below) implem
         if (above.size() != other.above().size()) {
             throw new TypeUnificationException("rules have different number of above sequents", this, other);
         }
-        var result = below.unify(other.below(), scope);
+        var result = SequentUnificationResult.empty();
         for (int i = 0; i < above.size(); i++) {
             result = result.mergeWith(above.get(i).unify(other.above().get(i), scope), scope);
         }
+        result = below.substituteSequentUnificationResult(result, scope, false)
+            .unify(other.below().substituteSequentUnificationResult(result, scope, false), scope);
         return result;
     }
 
@@ -116,8 +189,8 @@ public record RuleSignature(java.util.List<Sequent> above, Sequent below) implem
             return new SequentParameter(type.substituteTypeParams(substitutions), input);
 		}
 
-		public void kindCheck(Scope scope) throws KindCheckException {
-		    type.kindCheck(scope).expectConcrete("sequent parameter");
+		public void kindCheck(Scope scope, String identifier) throws KindCheckException {
+		    type.kindCheck(scope).orElse(Kind.CONCRETE).expectConcrete("sequent parameter " + identifier);
 		}
 
 		@Override
@@ -189,6 +262,25 @@ public record RuleSignature(java.util.List<Sequent> above, Sequent below) implem
                 freeVariables,
                 contextVars
             );
+        }
+        public Sequent negateParameter(int parameter) {
+            var newNumberedParams = new HashMap<>(numberedParams);
+            if (numberedParams.containsKey(parameter)) {
+                newNumberedParams.put(parameter, new SequentParameter(
+                    new ExpressionType.Not(numberedParams.get(parameter).type()),
+                    !numberedParams.get(parameter).input()
+                ));
+            }
+            return new Sequent(newNumberedParams, freeVariables, contextVars);
+        }
+        public Sequent swapForFreeVariable(int parameter, String variable) {
+            var newNumberedParams = new HashMap<>(numberedParams);
+            var newFreeVariables = new HashMap<>(freeVariables);
+            if (numberedParams.containsKey(parameter)) {
+                newNumberedParams.remove(parameter);
+                newFreeVariables.put(variable, numberedParams.get(parameter));
+            }
+            return new Sequent(newNumberedParams, newFreeVariables, contextVars);
         }
         public Sequent substituteSequentUnificationResult(SequentUnificationResult substitutions, Scope scope, boolean noContextVars) throws TypeUnificationException {
             HashMap<String, SequentParameter> newFreeVariables = new HashMap<>(freeVariables);
@@ -331,11 +423,11 @@ public record RuleSignature(java.util.List<Sequent> above, Sequent below) implem
                     throw new KindCheckException("the sequent " + toGentzen() + " is missing the numbered parameter $" + i);
                 }
             }
-            for (var param : numberedParams.values()) {
-                param.kindCheck(scope);
+            for (var param : numberedParams.entrySet()) {
+                param.getValue().kindCheck(scope, "$" + param.getKey() + " of the sequent " + toGentzen());
             }
-            for (var param : freeVariables.values()) {
-                param.kindCheck(scope);
+            for (var param : freeVariables.entrySet()) {
+                param.getValue().kindCheck(scope, param.getKey() + " of the sequent " + toGentzen());
             }
         }
     }
@@ -344,6 +436,9 @@ public record RuleSignature(java.util.List<Sequent> above, Sequent below) implem
         Map<TypeVar, HasTypeVars<?>> typeUnification,
         Map<ContextVarParameter, Map<String, SequentParameter>> contextUnification
     ) {
+        public static SequentUnificationResult empty() {
+            return new SequentUnificationResult(Map.of(), Map.of());
+        }
         SequentUnificationResult mergeWith(SequentUnificationResult other, Scope scope) throws TypeUnificationException {
             var typeUnification = ExpressionType.mergeUnification(this.typeUnification(), other.typeUnification(), scope);
             var contextUnification = new HashMap<>(this.contextUnification());

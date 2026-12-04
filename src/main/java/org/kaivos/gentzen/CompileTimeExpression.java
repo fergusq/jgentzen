@@ -6,10 +6,8 @@ import static java.util.stream.Collectors.toMap;
 import static java.util.stream.Collectors.toSet;
 
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -18,6 +16,8 @@ import java.util.stream.Stream;
 
 import org.antlr.v4.runtime.Token;
 import org.kaivos.gentzen.ExpressionType.RuleBodyType;
+import org.kaivos.gentzen.RuleSignature.Sequent;
+import org.kaivos.gentzen.RuleSignature.SequentParameter;
 import org.kaivos.gentzen.exceptions.TypeCheckException;
 import org.kaivos.gentzen.exceptions.TypeUnificationException;
 
@@ -29,52 +29,15 @@ public sealed interface CompileTimeExpression<E extends Expression> extends HasT
     }
 
     public record Unification(
-        Map<ExpressionType.TypeVar, HasTypeVars<?>> unification,
-        Map<String, RuleSignature> resolvedRuleSignatures
+        Map<ExpressionType.TypeVar, HasTypeVars<?>> unification
     ) {
         public static Unification empty() {
-            return new Unification(Map.of(), Map.of());
-        }
-
-        public Unification withoutRuleSignatures(Collection<String> droppedRuleSignatures) {
-            var newRuleSignatures = new HashMap<>(resolvedRuleSignatures);
-            newRuleSignatures.keySet().removeAll(droppedRuleSignatures);
-            return new Unification(unification, newRuleSignatures);
-        }
-
-        public Unification addResolvedRuleSignature(String rule, RuleSignature ruleSignature) {
-            var newRuleSignatures = new HashMap<>(resolvedRuleSignatures);
-            newRuleSignatures.put(rule, ruleSignature);
-            return new Unification(unification, newRuleSignatures);
+            return new Unification(Map.of());
         }
 
         public Unification mergeWith(Unification other, Scope scope) throws TypeUnificationException {
             var newTypeUnification = ExpressionType.mergeUnification(unification, other.unification(), scope);
-            var newRrs = new HashMap<>(resolvedRuleSignatures);
-            for (var rule : other.resolvedRuleSignatures().keySet()) {
-                if (resolvedRuleSignatures.containsKey(rule)) {
-                    var ruleUnification =
-                        resolvedRuleSignatures.get(rule)
-                        .unify(other.resolvedRuleSignatures().get(rule), scope);
-                    if (ruleUnification.contextUnification().size() > 0) {
-                        throw new RuntimeException(
-                            "Unification.resolvedRuleSignatures should not contain any free variables"
-                            + " and context unification should be empty, but it is not!"
-                            + " Rule 1: " + resolvedRuleSignatures.get(rule).toGentzen()
-                            + ", rule 2: " + other.resolvedRuleSignatures().get(rule).toGentzen()
-                        );
-                    }
-                    newTypeUnification = ExpressionType.mergeUnification(
-                        newTypeUnification,
-                        ruleUnification.typeUnification(),
-                        scope
-                    );
-                    newRrs.put(rule, resolvedRuleSignatures.get(rule).substitute(newTypeUnification));
-                } else {
-                    newRrs.put(rule, other.resolvedRuleSignatures().get(rule));
-                }
-            }
-            return new Unification(newTypeUnification, newRrs);
+            return new Unification(newTypeUnification);
         }
     }
 
@@ -82,7 +45,7 @@ public sealed interface CompileTimeExpression<E extends Expression> extends HasT
         ExpressionKind getExpressionKind();
         Unification getUnification();
 
-        public record RuleKindExpression(Scope.ResolvedRule type, Unification unification) implements TypeCheckResult {
+        public record RuleKindExpression(RuleSignature type, Unification unification) implements TypeCheckResult {
 			@Override
 			public ExpressionKind getExpressionKind() {
 				return ExpressionKind.RULE;
@@ -186,26 +149,26 @@ public sealed interface CompileTimeExpression<E extends Expression> extends HasT
 			List<ExpressionKind> argumentKinds;
 			switch (ruleNameTcr) {
 			    case TypeCheckResult.RuleKindExpression r -> {
-					switch (r.type()) {
-					    case Scope.ResolvedRule.KnownRuleSignature krs -> {
-							// Good, we know the type of this rule
-							var numPremises = krs.signature().above().size();
-							var numVariables = args.size() - numPremises;
-							argumentKinds = new ArrayList<>();
-							argumentKinds.addAll(Collections.nCopies(numVariables, ExpressionKind.VARIABLE));
-							argumentKinds.addAll(Collections.nCopies(numPremises, ExpressionKind.RULE));
-						}
-						case Scope.ResolvedRule.UntypedPremise up -> {
-						    // We are out of luck, the type of the premise has not yet been inferred
-							argumentKinds = Collections.nCopies(args.size(), ExpressionKind.UNKNOWN);
-						}
+					// Good, we know the type of this rule
+					var numPremises = r.type().above().size();
+					var numVariables = args.size() - numPremises;
+					if (numVariables < 0) {
+					    throw new TypeCheckException(
+							"too few premises given to "
+							+ name.toGentzen() + ": expected " + numPremises
+							+ ", got " + args.size() + " arguments and premises in total",
+							start, stop
+						);
 					}
+					argumentKinds = new ArrayList<>();
+					argumentKinds.addAll(Collections.nCopies(numVariables, ExpressionKind.VARIABLE));
+					argumentKinds.addAll(Collections.nCopies(numPremises, ExpressionKind.RULE));
 				}
-				case TypeCheckResult.RuleKindTypeVarExpression tve -> {
+				case TypeCheckResult.RuleKindTypeVarExpression _ -> {
                     // This is a type variable inside a rule body type, we don't know anything about it
                 	argumentKinds = Collections.nCopies(args.size(), ExpressionKind.UNKNOWN);
 				}
-				case TypeCheckResult.VariableKindExpression v -> {
+				case TypeCheckResult.VariableKindExpression _ -> {
 				    throw new TypeCheckException(
 						"error while type checking \"" + name.toGentzen()
 						+ "\": cannot pass values to a variable",
@@ -226,7 +189,7 @@ public sealed interface CompileTimeExpression<E extends Expression> extends HasT
 			    try {
 			        unification = unification.mergeWith(inferredTcr.getUnification(), scope);
 				} catch (TypeUnificationException ex) {
-				    throw new TypeCheckException("type mismatch while type checking \"" + name.toGentzen() + "\"", ex, start, stop);
+				    throw new TypeCheckException("type mismatch while type checking \"" + name.toGentzen() + "\": " + ex.getMessage(), ex, start, stop);
 				}
 			}
 
@@ -234,19 +197,7 @@ public sealed interface CompileTimeExpression<E extends Expression> extends HasT
 			Optional<RuleSignature> ruleNameSignature;
 			switch (ruleNameTcr) {
 			    case TypeCheckResult.RuleKindExpression ruleNameRk -> {
-					switch (ruleNameRk.type()) {
-					    case Scope.ResolvedRule.KnownRuleSignature ruleNameKrs -> {
-        					ruleNameSignature = Optional.of(ruleNameKrs.signature());
-						}
-                        case Scope.ResolvedRule.UntypedPremise ruleNameUp -> {
-                            // Check if rule name has been resolved
-                            if (unification.resolvedRuleSignatures().containsKey(ruleNameUp.name())) {
-                                ruleNameSignature = Optional.of(unification.resolvedRuleSignatures().get(ruleNameUp.name()));
-                            } else {
-                                ruleNameSignature = Optional.empty();
-                            }
-                        }
-					}
+					ruleNameSignature = Optional.of(ruleNameRk.type());
 				}
 				case TypeCheckResult.RuleKindTypeVarExpression ruleNameTv -> {
 				    if (unification.unification().containsKey(ruleNameTv.type())) {
@@ -256,20 +207,13 @@ public sealed interface CompileTimeExpression<E extends Expression> extends HasT
 							var tvTcr = rbt.body().typeCheck(ExpressionKind.RULE, scope);
 							switch (tvTcr) {
 							    case TypeCheckResult.RuleKindExpression tvRk -> {
-									switch (tvRk.type()) {
-									    case Scope.ResolvedRule.KnownRuleSignature tvRks -> {
-											ruleNameSignature = Optional.of(tvRks.signature());
-										}
-										case Scope.ResolvedRule.UntypedPremise tvUp -> {
-										    ruleNameSignature = Optional.empty();
-										}
-									}
+									ruleNameSignature = Optional.of(tvRk.type());
 						        }
-								case TypeCheckResult.RuleKindTypeVarExpression tvTv -> {
+								case TypeCheckResult.RuleKindTypeVarExpression _ -> {
 								    // No recursion here...
 								    ruleNameSignature = Optional.empty();
 								}
-								case TypeCheckResult.VariableKindExpression tvV -> {
+								case TypeCheckResult.VariableKindExpression _ -> {
                 				    throw new TypeCheckException(
                 						"error while type checking \"" + name.toGentzen()
                 						+ "\": " + ruleNameTv.type().toGentzen()
@@ -292,13 +236,14 @@ public sealed interface CompileTimeExpression<E extends Expression> extends HasT
 					    ruleNameSignature = Optional.empty();
 					}
 				}
-				case TypeCheckResult.VariableKindExpression ruleNameV -> {
+				case TypeCheckResult.VariableKindExpression _ -> {
 				    throw new RuntimeException("this switch case should never occur");
 				}
 			}
 
 			// == 6. Perform all subtitutions on args and premises ==
-			var argTypes = new HashMap<Integer, RuleSignature.SequentParameter>();
+			var argTypesAsNumberedParams = new HashMap<Integer, RuleSignature.SequentParameter>();
+			var argTypesAsFreeVariables = new HashMap<String, RuleSignature.SequentParameter>();
 			var premiseTypes = new ArrayList<RuleSignature.Sequent>();
 			for (var i = 0; i < inferredTypes.size(); i++) {
 			    var inferredTcr = inferredTypes.get(i);
@@ -309,54 +254,23 @@ public sealed interface CompileTimeExpression<E extends Expression> extends HasT
 							    "error while type checking \"" + name.toGentzen()
 								+ "\": variable \"" + args.get(i) + "\" appears unexpectedly after a premise", start, stop);
 						}
-						argTypes.put(i+1, v.type().substitute(unification.unification()));
+						var type = v.type().substitute(unification.unification());
+						argTypesAsNumberedParams.put(i+1, type);
+						argTypesAsFreeVariables.put(((Symbol)args.get(i)).symbol(), type);
 						continue;
 					}
 					case TypeCheckResult.RuleKindExpression r -> {
-					    switch (r.type()) {
-							case Scope.ResolvedRule.KnownRuleSignature krs -> {
-							    if (krs.signature().above().size() > 0) {
-									throw new TypeCheckException(
-					                    "error while type checking premise " + (premiseTypes.size() + 1)
-										+ " of \"" + name.toGentzen()
-									    + "\": cannot use a rule that has its own premises as a premise: "
-										+ krs.signature().toGentzen(),
-										start, stop
-									);
-								}
-							    premiseTypes.add(krs.signature().below());
-								continue;
-							}
-							case Scope.ResolvedRule.UntypedPremise up -> {
-							    // Maybe we know what it is from unification
-								if (unification.resolvedRuleSignatures().containsKey(up.name())) {
-								    var signature = unification.resolvedRuleSignatures().get(up.name());
-                				    if (signature.above().size() > 0) {
-                						throw new TypeCheckException(
-                		                    "error while type checking premise " + (premiseTypes.size() + 1)
-                							+ " of \"" + name.toGentzen()
-                						    + "\": cannot use a rule that has its own premises as a premise: "
-                                            + signature.toGentzen(),
-                							start, stop
-                						);
-                					}
-								    premiseTypes.add(signature.below());
-									continue;
-								}
-								// Can we take it from rule name's type
-								if (ruleNameSignature.isPresent() && premiseTypes.size() < ruleNameSignature.get().above().size()) {
-				                    premiseTypes.add(ruleNameSignature.get().above().get(premiseTypes.size()));
-                                    continue;
-								}
-								throw new TypeCheckException(
-				                    "error while type checking premise " + (premiseTypes.size() + 1)
-         							+ " of \"" + name.toGentzen()
-          						    + "\": cannot determine the signature of the premise \""
-                                    + up.name() + "\"",
-									start, stop
-								);
-							}
+					    if (r.type().above().size() > 0) {
+							throw new TypeCheckException(
+			                    "error while type checking premise " + (premiseTypes.size() + 1)
+								+ " of \"" + name.toGentzen()
+							    + "\": cannot use a rule that has its own premises as a premise: "
+								+ r.type().toGentzen(),
+								start, stop
+							);
 						}
+					    premiseTypes.add(r.type().below().substitute(unification.unification()));
+						continue;
 					}
 					case TypeCheckResult.RuleKindTypeVarExpression tv -> {
     	                throw new TypeCheckException(
@@ -370,25 +284,105 @@ public sealed interface CompileTimeExpression<E extends Expression> extends HasT
 				}
 			}
 
-			// == 7. Construct the inferred type of the rule ==
-			var inferredRuleNameSignature = new RuleSignature(
-			    premiseTypes.stream().map(),
-				new RuleSignature.Sequent(
-				    argTypes,
-					Map.of(),
-					List.of()
-				)
-			);
+			// == 7. Construct the rule name type with variadic expansion
+			if (ruleNameSignature.isPresent()) {
+    			try {
+    			    var rs = ruleNameSignature.get();
 
-			// 8. If rule name is still an untyped premise, set it's type to our inferred type
-			if (ruleNameSignature.isEmpty()
-			    && ruleNameTcr instanceof TypeCheckResult.RuleKindExpression rnRk
-			    && rnRk.type() instanceof Scope.ResolvedRule.UntypedPremise rnUp) {
-				unification = unification.addResolvedRuleSignature(rnUp.name(), inferredRuleNameSignature);
+    			    // == 7a. Perform variadic expansion on the rule signature
+        			rs = rs.expandVariadicForArgumentCount(
+        			    args.size(),
+        				argTypesAsNumberedParams.values().stream().filter(arg -> arg.type().isVariadic()).count(),
+        				name.toGentzen(),
+        				start, stop
+        			);
+
+            		// == 7b. Construct the inferred type of the rule ==
+           			var freeVariables = new HashMap<String, RuleSignature.SequentParameter>();
+                    unification = unifyFreeVariables(scope, unification, premiseTypes, freeVariables);
+            		var inferredRuleNameSignature = new RuleSignature(
+            		    premiseTypes,
+            			new RuleSignature.Sequent(
+            			    argTypesAsNumberedParams,
+            				freeVariables,
+            				List.of()
+            			)
+            		);
+
+                    // == 7c. Implicit negation
+                    for (var n : argTypesAsNumberedParams.keySet()) {
+                        var expectedType = rs.below().numberedParams().get(n);
+                        var inferredType = argTypesAsNumberedParams.get(n);
+                        if (expectedType.input() != inferredType.input()) {
+                            rs = rs.negateParameterBelow(n);
+                        }
+                    }
+
+                    // == 7d. Unify and return
+                    var sur = inferredRuleNameSignature.unify(rs, scope);
+                    unification = unification.mergeWith(new Unification(sur.typeUnification()), scope);
+                    sur = new RuleSignature.SequentUnificationResult(unification.unification(), sur.contextUnification());
+                    rs = rs.substituteSequentUnificationResult(sur, scope);
+
+                    // Make passed variables free variables
+                    for (var n : argTypesAsNumberedParams.keySet()) {
+                        rs = rs.swapForFreeVariable(n, ((Symbol) args.get(n-1)).symbol());
+                    }
+
+                    return new TypeCheckResult.RuleKindExpression(
+                        new RuleSignature(List.of(), rs.below()),
+                        unification
+                    );
+                } catch (TypeUnificationException ex) {
+                    throw new TypeCheckException("type mismatch while type checking \"" + name.toGentzen() + "\": " + ex.getMessage(), ex, start, stop);
+                }
 			}
 
-			// 9. Next, construct the inferred type of this expression
+			// 8. We still don't even know what rule we are passing the arguments to :D
+			// Perform rudimentary inference of the type
+			try {
+    			var freeVariables = new HashMap<String, RuleSignature.SequentParameter>();
+                var sequents = new ArrayList<RuleSignature.Sequent>();
+                sequents.addAll(premiseTypes);
+                sequents.add(new RuleSignature.Sequent(Map.of(), argTypesAsFreeVariables, List.of()));
+    			unification = unifyFreeVariables(scope, unification, sequents, freeVariables);
+                return new TypeCheckResult.RuleKindExpression(
+    			    new RuleSignature(
+    					List.of(),
+    					new RuleSignature.Sequent(
+    					    Map.of(),
+    						freeVariables,
+    						List.of()
+    					)
+    				),
+    				unification
+    			);
+			} catch (TypeUnificationException ex) {
+                throw new TypeCheckException("type mismatch while type checking \"" + name.toGentzen() + "\": " + ex.getMessage(), ex, start, stop);
+            }
+		}
 
+		private Unification unifyFreeVariables(
+		    Scope scope,
+			Unification unification,
+			ArrayList<Sequent> sequents,
+			HashMap<String, SequentParameter> freeVariables
+		) throws TypeUnificationException {
+			for (var sequent : sequents) {
+			    for (var freeVariable : sequent.freeVariables().entrySet()) {
+					if (freeVariables.containsKey(freeVariable.getKey())) {
+					    unification = new Unification(
+							freeVariable.getValue().type()
+							.unify(freeVariables.get(freeVariable.getKey()).type(), scope)
+						);
+			            var fw = freeVariable.getValue().substitute(unification.unification());
+			            freeVariables.put(freeVariable.getKey(), fw);
+					} else {
+			            freeVariables.put(freeVariable.getKey(), freeVariable.getValue());
+			        }
+				}
+			}
+			return unification;
 		}
 
 		@Override
@@ -450,19 +444,16 @@ public sealed interface CompileTimeExpression<E extends Expression> extends HasT
 
 		public TypeCheckResult typeCheck(ExpressionKind expectedKind, Scope scope, Optional<RuleSignature> expectedSignature) throws TypeCheckException {
 		    // == 1. Make the new scope for type checking the body ==
-		    Map<String, Scope.ResolvedRule> premiseVars = expectedSignature.isPresent()
+			if (premises.size() > 0
+			    && (expectedSignature.isEmpty() || expectedSignature.get().above().size() != premises.size())) {
+			    throw new TypeCheckException("cannot infer the type of premises " + premises.toString(), start, stop);
+			}
+		    Map<String, RuleSignature> premiseVars = expectedSignature.isPresent()
 				? Utils.enumerate(premises.stream()).collect(toMap(
 				    pair -> pair.second(),
-					pair -> pair.first() < expectedSignature.get().above().size()
-					    ? new Scope.ResolvedRule.KnownRuleSignature(
-							new RuleSignature(List.of(), expectedSignature.get().above().get(pair.first()))
-						)
-						: Scope.ResolvedRule.UntypedPremise.newUntypedPremise(pair.second())
+					pair -> new RuleSignature(List.of(), expectedSignature.get().above().get(pair.first()))
 				))
-				: premises.stream().collect(toMap(
-    				premiseName -> premiseName,
-    				premiseName -> Scope.ResolvedRule.UntypedPremise.newUntypedPremise(premiseName)
-    			));
+				: Map.of();
 			Map<String, RuleSignature.SequentParameter> parameters = expectedSignature.isPresent()
 			    ? Utils.enumerate(params.stream()).collect(toMap(
 					pair -> pair.second(),
@@ -488,20 +479,20 @@ public sealed interface CompileTimeExpression<E extends Expression> extends HasT
 			TypeCheckResult tcr = body.typeCheck(ExpressionKind.RULE, newScope);
 
 			// == 3. Validate that we got a body
-			Scope.ResolvedRule rr;
+			RuleSignature bodyRs;
 			switch (tcr) {
 			    case TypeCheckResult.RuleKindExpression rke -> {
 					// OK
-					rr = rke.type();
+					bodyRs = rke.type();
 				}
-				case TypeCheckResult.RuleKindTypeVarExpression tve -> {
+				case TypeCheckResult.RuleKindTypeVarExpression _ -> {
 				    throw new TypeCheckException(
 						"it is not allowed to use a type variable as the body of a continuation",
 						body.getStart(),
 						body.getStop()
 					);
 				}
-				case TypeCheckResult.VariableKindExpression vke -> {
+				case TypeCheckResult.VariableKindExpression _ -> {
 				    throw new TypeCheckException(
 						"it is not allowed to use a variable as the body of a continuation",
 						body.getStart(),
@@ -510,19 +501,17 @@ public sealed interface CompileTimeExpression<E extends Expression> extends HasT
 				}
 			}
 
-			if (rr instanceof Scope.ResolvedRule.KnownRuleSignature krs
-			    && krs.signature().below().numberedParams().size() > 0) {
+			if (bodyRs.below().numberedParams().size() > 0) {
 				throw new TypeCheckException(
-				    "the body of the continuation was expected to have no numbered parameters, but the inferred type was " + krs.signature().toGentzen(),
+				    "the body of the continuation was expected to have no numbered parameters, but the inferred type was " + bodyRs.toGentzen(),
 					start,
 					stop
 				);
 			}
 
-			if (rr instanceof Scope.ResolvedRule.KnownRuleSignature krs
-			    && krs.signature().above().size() > 0) {
+			if (bodyRs.above().size() > 0) {
 				throw new TypeCheckException(
-				    "the body of the continuation was expected to have no premises, but the inferred type was " + krs.signature().toGentzen(),
+				    "the body of the continuation was expected to have no premises, but the inferred type was " + bodyRs.toGentzen(),
 					start,
 					stop
 				);
@@ -535,19 +524,7 @@ public sealed interface CompileTimeExpression<E extends Expression> extends HasT
 			List<RuleSignature.Sequent> newPremises = new ArrayList<>();
 			for (int i = 0; i < premises.size(); i++) {
 			    var premiseName = premises.get(i);
-			    if (unification.resolvedRuleSignatures().containsKey(premiseName)) {
-					var premiseType = unification.resolvedRuleSignatures().get(premiseName);
-					if (premiseType.above().size() > 0) {
-					    throw new TypeCheckException(
-							"the premise \"" + premiseName
-							+ "\" was expected to have no premises of its own, but the inferred type was "
-							+ premiseType.toGentzen(),
-							start,
-							stop
-						);
-					}
-					newPremises.add(premiseType.below());
-				} else if (expectedSignature.isPresent() && i < expectedSignature.get().above().size()) {
+			    if (expectedSignature.isPresent() && i < expectedSignature.get().above().size()) {
 				    newPremises.add(expectedSignature.get().above().get(i));
 				} else {
 				    throw new TypeCheckException("could not infer type for the premise \"" + premiseName + "\"", start, stop);
@@ -558,32 +535,28 @@ public sealed interface CompileTimeExpression<E extends Expression> extends HasT
 			Map<Integer, RuleSignature.SequentParameter> newNumberedParameters = new HashMap<>();
 			for (int i = 0; i < params.size(); i++) {
 			    var paramName = params.get(i);
-				if (rr instanceof Scope.ResolvedRule.KnownRuleSignature krs
-				    && krs.signature().below().freeVariables().containsKey(paramName)) {
-				    newNumberedParameters.put(i+1, krs.signature().below().freeVariables().get(paramName));
+				if (bodyRs.below().freeVariables().containsKey(paramName)) {
+				    newNumberedParameters.put(i+1, bodyRs.below().freeVariables().get(paramName));
 				} else {
 				    newNumberedParameters.put(i+1, parameters.get(paramName));
 				}
 			}
 
 			// New free variables (remove variables bound by this continuation)
-			Map<String, RuleSignature.SequentParameter> newFreeVariables =
-			    rr instanceof Scope.ResolvedRule.KnownRuleSignature krs
-				? new HashMap<>(krs.signature().below().freeVariables())
-				: new HashMap<>();
+			Map<String, RuleSignature.SequentParameter> newFreeVariables = new HashMap<>(bodyRs.below().freeVariables());
 			newFreeVariables.keySet().removeAll(params);
 
 			// Return the inferred signature
 			return new TypeCheckResult.RuleKindExpression(
-			    new Scope.ResolvedRule.KnownRuleSignature(new RuleSignature(
+			    new RuleSignature(
 					newPremises,
 					new RuleSignature.Sequent(
 					    newNumberedParameters,
 						newFreeVariables,
 						List.of()
 					)
-				)),
-				unification.withoutRuleSignatures(premises)
+				),
+				unification
 			);
 		}
     }
@@ -814,7 +787,7 @@ public sealed interface CompileTimeExpression<E extends Expression> extends HasT
 		    switch (expectedKind) {
 				case RULE, UNKNOWN -> {
 				    return new TypeCheckResult.RuleKindExpression(
-						new Scope.ResolvedRule.KnownRuleSignature(LITERAL_TYPE),
+						LITERAL_TYPE,
 						Unification.empty()
 					);
 				}
@@ -884,7 +857,7 @@ public sealed interface CompileTimeExpression<E extends Expression> extends HasT
 		    switch (expectedKind) {
 				case RULE, UNKNOWN -> {
 				    return new TypeCheckResult.RuleKindExpression(
-						new Scope.ResolvedRule.KnownRuleSignature(LITERAL_TYPE),
+						LITERAL_TYPE,
 						Unification.empty()
 					);
 				}

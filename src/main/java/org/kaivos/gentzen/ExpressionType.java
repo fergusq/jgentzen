@@ -9,7 +9,9 @@ import java.util.Optional;
 import java.util.Set;
 
 import org.kaivos.gentzen.exceptions.TypeUnificationException;
+import org.kaivos.gentzen.Kind.RuleKind;
 import org.kaivos.gentzen.exceptions.KindCheckException;
+import org.kaivos.gentzen.exceptions.TypeCheckException;
 
 import static org.kaivos.gentzen.Utils.fromEntries;
 
@@ -20,6 +22,8 @@ public sealed interface ExpressionType extends Unifiable<ExpressionType>, HasTyp
     }
 
     java.util.List<ExpressionType> getChildren();
+
+    Optional<Kind> kindCheck(Scope scope) throws KindCheckException;
 
     @Override
     default Set<TypeVar> getTypeVars() {
@@ -161,8 +165,8 @@ public sealed interface ExpressionType extends Unifiable<ExpressionType>, HasTyp
             return Map.of(this, other);
         }
         @Override
-        public Kind kindCheck(Scope scope) throws KindCheckException {
-            return Kind.CONCRETE;
+        public Optional<Kind> kindCheck(Scope scope) throws KindCheckException {
+            return Optional.empty();
         }
     }
 
@@ -212,9 +216,9 @@ public sealed interface ExpressionType extends Unifiable<ExpressionType>, HasTyp
             }
         }
         @Override
-        public Kind kindCheck(Scope scope) throws KindCheckException {
-            type.kindCheck(scope).expectConcrete("type argument for ~");
-            return Kind.CONCRETE;
+        public Optional<Kind> kindCheck(Scope scope) throws KindCheckException {
+            type.kindCheck(scope).orElse(Kind.CONCRETE).expectConcrete("type argument for ~");
+            return Optional.of(Kind.CONCRETE);
         }
     }
 
@@ -252,10 +256,10 @@ public sealed interface ExpressionType extends Unifiable<ExpressionType>, HasTyp
             }
         }
         @Override
-        public Kind kindCheck(Scope scope) throws KindCheckException {
-            left.kindCheck(scope).expectConcrete("left type argument for /\\");
-            right.kindCheck(scope).expectConcrete("right type argument for /\\");
-            return Kind.CONCRETE;
+        public Optional<Kind> kindCheck(Scope scope) throws KindCheckException {
+            left.kindCheck(scope).orElse(Kind.CONCRETE).expectConcrete("left type argument for /\\");
+            right.kindCheck(scope).orElse(Kind.CONCRETE).expectConcrete("right type argument for /\\");
+            return Optional.of(Kind.CONCRETE);
         }
     }
 
@@ -293,10 +297,10 @@ public sealed interface ExpressionType extends Unifiable<ExpressionType>, HasTyp
             }
         }
         @Override
-        public Kind kindCheck(Scope scope) throws KindCheckException {
-            left.kindCheck(scope).expectConcrete("left type argument for \\/");
-            right.kindCheck(scope).expectConcrete("right type argument for \\/");
-            return Kind.CONCRETE;
+        public Optional<Kind> kindCheck(Scope scope) throws KindCheckException {
+            left.kindCheck(scope).orElse(Kind.CONCRETE).expectConcrete("left type argument for \\/");
+            right.kindCheck(scope).orElse(Kind.CONCRETE).expectConcrete("right type argument for \\/");
+            return Optional.of(Kind.CONCRETE);
         }
     }
 
@@ -334,9 +338,9 @@ public sealed interface ExpressionType extends Unifiable<ExpressionType>, HasTyp
             }
         }
         @Override
-        public Kind kindCheck(Scope scope) throws KindCheckException {
-            type.kindCheck(scope).expectConcrete("type argument for @");
-            return Kind.CONCRETE;
+        public Optional<Kind> kindCheck(Scope scope) throws KindCheckException {
+            type.kindCheck(scope).orElse(Kind.CONCRETE).expectConcrete("type argument for @");
+            return Optional.of(Kind.CONCRETE);
         }
     }
 
@@ -370,8 +374,8 @@ public sealed interface ExpressionType extends Unifiable<ExpressionType>, HasTyp
             }
         }
         @Override
-        public Kind kindCheck(Scope scope) throws KindCheckException {
-            return Kind.CONCRETE;
+        public Optional<Kind> kindCheck(Scope scope) throws KindCheckException {
+            return Optional.of(Kind.CONCRETE);
         }
     }
 
@@ -405,8 +409,8 @@ public sealed interface ExpressionType extends Unifiable<ExpressionType>, HasTyp
             }
         }
         @Override
-        public Kind kindCheck(Scope scope) throws KindCheckException {
-            return Kind.CONCRETE;
+        public Optional<Kind> kindCheck(Scope scope) throws KindCheckException {
+            return Optional.of(Kind.CONCRETE);
         }
     }
 
@@ -440,8 +444,8 @@ public sealed interface ExpressionType extends Unifiable<ExpressionType>, HasTyp
             }
         }
         @Override
-        public Kind kindCheck(Scope scope) throws KindCheckException {
-            return Kind.CONCRETE;
+        public Optional<Kind> kindCheck(Scope scope) throws KindCheckException {
+            return Optional.of(Kind.CONCRETE);
         }
     }
 
@@ -479,9 +483,9 @@ public sealed interface ExpressionType extends Unifiable<ExpressionType>, HasTyp
             }
         }
         @Override
-        public Kind kindCheck(Scope scope) throws KindCheckException {
-            type.kindCheck(scope).expectConcrete("type argument for ..");
-            return Kind.CONCRETE;
+        public Optional<Kind> kindCheck(Scope scope) throws KindCheckException {
+            type.kindCheck(scope).orElse(Kind.CONCRETE).expectConcrete("type argument for ..");
+            return Optional.of(Kind.CONCRETE);
         }
     }
 
@@ -519,9 +523,9 @@ public sealed interface ExpressionType extends Unifiable<ExpressionType>, HasTyp
             }
         }
         @Override
-        public Kind kindCheck(Scope scope) throws KindCheckException {
-            type.kindCheck(scope).expectConcrete("type argument for []");
-            return Kind.CONCRETE;
+        public Optional<Kind> kindCheck(Scope scope) throws KindCheckException {
+            type.kindCheck(scope).orElse(Kind.CONCRETE).expectConcrete("type argument for []");
+            return Optional.of(Kind.CONCRETE);
         }
     }
 
@@ -555,8 +559,8 @@ public sealed interface ExpressionType extends Unifiable<ExpressionType>, HasTyp
             }
         }
         @Override
-        public Kind kindCheck(Scope scope) throws KindCheckException {
-            return Kind.CONCRETE;
+        public Optional<Kind> kindCheck(Scope scope) throws KindCheckException {
+            return Optional.of(Kind.CONCRETE);
         }
     }
 
@@ -599,8 +603,30 @@ public sealed interface ExpressionType extends Unifiable<ExpressionType>, HasTyp
 		}
 
 		@Override
-		public Kind kindCheck(Scope scope) throws KindCheckException {
-			return new Kind.RuleKind();
+		public Optional<Kind> kindCheck(Scope scope) throws KindCheckException {
+		    return kindCheck(scope, Optional.empty());
+        }
+
+		public Optional<Kind> kindCheck(Scope scope, Optional<RuleSignature> expectedSignature) throws KindCheckException {
+		    try {
+		        CompileTimeExpression.TypeCheckResult tcr =
+					body instanceof CompileTimeExpression.Continuation c
+					? c.typeCheck(CompileTimeExpression.ExpressionKind.RULE, scope, expectedSignature)
+					: body.typeCheck(CompileTimeExpression.ExpressionKind.RULE, scope);
+				switch (tcr) {
+				    case CompileTimeExpression.TypeCheckResult.RuleKindExpression rk -> {
+						return Optional.of(new Kind.RuleKind(rk.type()));
+					}
+					case CompileTimeExpression.TypeCheckResult.RuleKindTypeVarExpression _ -> {
+					    throw new KindCheckException("cannot deduce the kind of " + toGentzen());
+					}
+					case CompileTimeExpression.TypeCheckResult.VariableKindExpression _ -> {
+					    throw new KindCheckException("the rule body type " + toGentzen() + " must be a rule, but got a variable");
+					}
+				}
+			} catch (TypeCheckException ex) {
+			    throw new KindCheckException(ex);
+			}
 		}
 
     }
@@ -614,7 +640,7 @@ public sealed interface ExpressionType extends Unifiable<ExpressionType>, HasTyp
     public record Apply(ExpressionType highOrderType, ExpressionType arg) implements PossibleCustomType {
         @Override
         public String toGentzen() {
-            return highOrderType.toParensGentzen() + " " + arg.toParensGentzen();
+            return highOrderType.toGentzen() + " " + arg.toParensGentzen();
         }
         @Override
         public String toParensGentzen() {
@@ -700,26 +726,48 @@ public sealed interface ExpressionType extends Unifiable<ExpressionType>, HasTyp
             return Optional.empty();
         }
         @Override
-        public Kind kindCheck(Scope scope) throws KindCheckException {
+        public Optional<Kind> kindCheck(Scope scope) throws KindCheckException {
             var hotKind = highOrderType.kindCheck(scope);
-            switch (hotKind) {
+            switch (hotKind.get()) {
                 case Kind.RuleKind(var _) -> {
-                    throw new KindCheckException("rule parameters are not supported yet");
+                    throw new KindCheckException("attempted to use a rule body type as a high order type");
                 }
                 case Kind.TypeKind(var subkinds) -> {
                     if (subkinds.size() == 0) {
-                        throw new KindCheckException("high order type " + highOrderType.toGentzen() + " received too many arguments");
+                        throw new KindCheckException("high order type " + highOrderType.toGentzen() + " : " + hotKind.get().toKindNotation() + " received too many arguments");
                     } else {
-                        var argKind = arg.kindCheck(scope);
                         var paramKind = subkinds.get(0);
-                        if (!argKind.equals(paramKind)) {
-                            throw new KindCheckException(
-                                "high order type " + highOrderType.toGentzen()
-                                + " received an invalid type argument: expected kind "
-                                + paramKind.toKindNotation() + ", got " + argKind.toKindNotation()
-                            );
+                        switch (paramKind) {
+                            case Kind.TypeKind _ -> {
+                                var argKind = arg.kindCheck(scope);
+                                if (argKind.isPresent()) {
+                                    if (!argKind.get().equals(paramKind)) {
+                                        throw new KindCheckException(
+                                            "high order type " + highOrderType.toGentzen()
+                                            + " received an invalid type argument: expected kind "
+                                            + paramKind.toKindNotation() + ", got " + arg.toGentzen() + " : " + argKind.get().toKindNotation()
+                                        );
+                                    }
+                                }
+                            }
+                            case Kind.RuleKind(var ruleSignature) -> {
+                                var argKind = arg instanceof RuleBodyType rbt
+                                    ? rbt.kindCheck(scope, Optional.of(ruleSignature))
+                                    : arg.kindCheck(scope);
+                                if (argKind.isPresent()) {
+                                    if (argKind.get() instanceof RuleKind rk) {
+                                        try {
+                                            rk.ruleSignature().unify(ruleSignature, scope);
+                                        } catch (TypeUnificationException ex) {
+                                            throw new KindCheckException(ex);
+                                        }
+                                    } else {
+                                        throw new KindCheckException("expected a rule body type of kind {" + ruleSignature.toGentzen() + "}, but got " + arg.toGentzen() + " : " + argKind.get().toKindNotation());
+                                    }
+                                }
+                            }
                         }
-                        return new Kind.TypeKind(subkinds.subList(1, subkinds.size()));
+                        return Optional.of(new Kind.TypeKind(subkinds.subList(1, subkinds.size())));
                     }
                 }
             }
@@ -818,16 +866,20 @@ public sealed interface ExpressionType extends Unifiable<ExpressionType>, HasTyp
             }
         }
         @Override
-        public Kind kindCheck(Scope scope) throws KindCheckException {
+        public Optional<Kind> kindCheck(Scope scope) throws KindCheckException {
             var resolvedType = scope.resolveType(name);
             if (resolvedType.isEmpty()) {
                 throw new KindCheckException("unknown type " + name);
             }
 
             var rt = resolvedType.get();
+            if (rt.ruleKind().isPresent()) {
+                return Optional.of(new Kind.RuleKind(rt.ruleKind().get()));
+            }
+
             var params = rt.getParams();
             if (params.size() == 0) {
-                return Kind.CONCRETE;
+                return Optional.of(Kind.CONCRETE);
             }
 
             var subkinds = new ArrayList<Kind>();
@@ -841,7 +893,7 @@ public sealed interface ExpressionType extends Unifiable<ExpressionType>, HasTyp
                     }
                 }
             }
-            return new Kind.TypeKind(subkinds);
+            return Optional.of(new Kind.TypeKind(subkinds));
         }
         @Override
         public boolean isCustomType(String name) {

@@ -6,6 +6,9 @@ import java.util.Optional;
 public sealed interface DefinedType permits TypeAlias, TypeAlias.AliasParam, Typeclass, DefinedType.DefinedTypeImpl {
     String getName();
     List<? extends TypeParam> getParams();
+    default Optional<RuleSignature> ruleKind() {
+        return Optional.empty();
+    }
 
     default String toGentzen() {
         String result = getName();
@@ -25,17 +28,22 @@ public sealed interface DefinedType permits TypeAlias, TypeAlias.AliasParam, Typ
             public String toGentzen() {
                 return "[" + name + (" " + kind.toGentzen()).strip() + "]";
             }
-            public boolean canBeRepresentedAsDefinedType() {
-                return kind instanceof Kind.TypeKind;
-            }
-            public Optional<DefinedType> toDefinedType() {
-                if (kind instanceof Kind.TypeKind tk) {
-                    return Optional.of(new DefinedTypeImpl(
-                        name,
-                        tk.subkinds().stream().map(sk -> new ParamWithKind("_", sk)).toList()
-                    ));
-                } else {
-                    return Optional.empty();
+            public DefinedType toDefinedType() {
+                switch (kind) {
+                    case Kind.TypeKind tk -> {
+                        return new DefinedTypeImpl(
+                            name,
+                            tk.subkinds().stream().map(sk -> new ParamWithKind("_", sk)).toList(),
+                            Optional.empty()
+                        );
+                    }
+                    case Kind.RuleKind rk -> {
+                        return new DefinedTypeImpl(
+                            name,
+                            List.of(),
+                            Optional.of(rk.ruleSignature())
+                        );
+                    }
                 }
             }
         }
@@ -51,7 +59,7 @@ public sealed interface DefinedType permits TypeAlias, TypeAlias.AliasParam, Typ
         }
     }
 
-    public static record DefinedTypeImpl(String name, List<? extends TypeParam> params) implements DefinedType {
+    public static record DefinedTypeImpl(String name, List<? extends TypeParam> params, Optional<RuleSignature> ruleSignature) implements DefinedType {
 		@Override
 		public String getName() {
 			return name;
@@ -60,6 +68,10 @@ public sealed interface DefinedType permits TypeAlias, TypeAlias.AliasParam, Typ
 		@Override
 		public List<? extends TypeParam> getParams() {
 			return params;
+		}
+
+		public Optional<RuleSignature> ruleKind() {
+		    return ruleSignature;
 		}
 
     }

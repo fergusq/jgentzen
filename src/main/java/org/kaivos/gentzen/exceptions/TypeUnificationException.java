@@ -20,7 +20,7 @@ public class TypeUnificationException extends Exception {
         Type type1,
         Type type2
     ) {
-        super(message);
+        super(message + ": cannot unify " + type1.toGentzen() + " with " + type2.toGentzen());
         this.type1 = type1;
         this.type2 = type2;
     }

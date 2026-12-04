@@ -109,7 +109,7 @@ public class Namespace {
         }
         var exprBody = body.toExpression();
         rule.instance().setBody(exprBody);
-        exprBody.typeCheck(toScope(), rule.instance().getSignature());
+        exprBody.typeCheck(toScope(), rule.instance().getSignature().withInstance(Scope.nextCounter()));
     }
 
     public void addTypeAlias(DeclDef.TypeAliasDecl decl) throws DuplicateException {
@@ -132,11 +132,7 @@ public class Namespace {
         // The inner scope only adds non-exported rules since
         var scope = new Scope(
             toScope(),
-            decl.typeclass().classRules().entrySet()
-                .stream().collect(toMap(
-                    e -> e.getKey(),
-                    e-> new Scope.ResolvedRule.KnownRuleSignature(e.getValue())
-                )),
+            decl.typeclass().classRules(),
             Map.of(),
             Map.of()
         );
@@ -211,7 +207,7 @@ public class Namespace {
                     throw new DeclarationException(decl, "primary and secondary rule exports are not yet implemented");
                 }
                 var substitutions = decl.typeclass().getParams().stream()
-                    .filter(param -> param instanceof DefinedType.TypeParam.ParamWithKind p && p.canBeRepresentedAsDefinedType())
+                    .filter(param -> param instanceof DefinedType.TypeParam.ParamWithKind)
                     .map(param -> (DefinedType.TypeParam.ParamWithKind) param)
                     .collect(toMap(param -> param.name(), param -> new ExpressionType.TypeVar(param.name(), false, 0)));
                 try {
@@ -383,7 +379,7 @@ public class Namespace {
                 ex.printStackTrace();
                 success = false;
                 if (ce.getStart().isEmpty()) {
-                    ce = new CompilationException(ex, dd.getStart(), dd.getStop());
+                    ce = new CompilationException(ce, dd.getStart(), dd.getStop());
                 }
                 errors.add(ce);
             } else {
@@ -460,11 +456,11 @@ public class Namespace {
                 scope,
                 Map.of(),
                 dtc.instance().getParams().stream()
-                    .filter(param -> param instanceof DefinedType.TypeParam.ParamWithKind p && p.canBeRepresentedAsDefinedType())
+                    .filter(param -> param instanceof DefinedType.TypeParam.ParamWithKind)
                     .map(param -> (DefinedType.TypeParam.ParamWithKind) param)
-                    .map(param -> param.toDefinedType().get())
+                    .map(param -> param.toDefinedType())
                     .collect(toMap(dt -> dt.getName(), dt -> dt)),
-                // TODO rule and value parameters
+                // TODO value parameters
                 Map.of()
             );
             for (var classRule : dtc.instance().classRules().values()) {
@@ -500,7 +496,7 @@ public class Namespace {
         rules.putAll(definedRules);
         types.putAll(definedTypes);
         return new Scope(
-            rules.entrySet().stream().collect(toMap(Map.Entry::getKey, e -> new Scope.ResolvedRule.KnownRuleSignature(e.getValue().instance().getSignature()))),
+            rules.entrySet().stream().collect(toMap(Map.Entry::getKey, e -> e.getValue().instance().getSignature())),
             types.entrySet().stream().collect(toMap(Map.Entry::getKey, e -> e.getValue().instance())),
             Map.of()
         );

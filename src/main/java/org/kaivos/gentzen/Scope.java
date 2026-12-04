@@ -4,45 +4,13 @@ import java.util.Map;
 import java.util.Optional;
 
 public class Scope {
-
-    public sealed interface ResolvedRule extends Instantiable<ResolvedRule> {
-        String toGentzen();
-
-        public record KnownRuleSignature(RuleSignature signature) implements ResolvedRule {
-            @Override
-            public String toGentzen() {
-                return signature.toGentzen();
-            }
-
-            @Override
-            public ResolvedRule withInstance(long instance) {
-                return new KnownRuleSignature(signature.withInstance(instance));
-            }
-        }
-        public record UntypedPremise(String name, long instance) implements ResolvedRule {
-            public static UntypedPremise newUntypedPremise(String name) {
-                return new UntypedPremise(name, nextCounter());
-            }
-
-            @Override
-            public String toGentzen() {
-                return name + " : (...) / (... |- ...)";
-            }
-
-            @Override
-            public UntypedPremise withInstance(long instance) {
-                return instance == 0 ? new UntypedPremise(name, instance) : this;
-            }
-        }
-    }
-
     private Optional<Scope> parent;
-    private Map<String, ResolvedRule> definedRules;
+    private Map<String, RuleSignature> definedRules;
     private Map<String, DefinedType> definedTypes;
     private Map<String, RuleSignature.SequentParameter> boundVariables;
 
     public Scope(
-        Map<String, ResolvedRule> definedRules,
+        Map<String, RuleSignature> definedRules,
         Map<String, DefinedType> definedTypes,
         Map<String, RuleSignature.SequentParameter> boundVariables
     ) {
@@ -54,7 +22,7 @@ public class Scope {
 
     public Scope(
         Scope parent,
-        Map<String, ResolvedRule> definedRules,
+        Map<String, RuleSignature> definedRules,
         Map<String, DefinedType> definedTypes,
         Map<String, RuleSignature.SequentParameter> boundVariables
     ) {
@@ -64,7 +32,10 @@ public class Scope {
         this.boundVariables = boundVariables;
     }
 
-    public Optional<ResolvedRule> resolveRule(String name) {
+    public Optional<RuleSignature> resolveRule(String name) {
+        if (definedTypes.containsKey(name) && definedTypes.get(name).ruleKind().isPresent()) {
+            return Optional.of(definedTypes.get(name).ruleKind().get().withInstance(nextCounter()));
+        }
         if (definedRules.containsKey(name)) {
             return Optional.of(definedRules.get(name).withInstance(nextCounter()));
         } else {
@@ -88,7 +59,7 @@ public class Scope {
         }
     }
 
-    public Map<String, ResolvedRule> getDefinedRules() {
+    public Map<String, RuleSignature> getDefinedRules() {
         return definedRules;
     }
 

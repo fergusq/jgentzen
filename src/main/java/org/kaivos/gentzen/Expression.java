@@ -147,9 +147,9 @@ public sealed interface Expression {
                 if (above.size() != rs.above().size()) {
                     throw new TypeCheckException("rule declaration and rule definition must have the same number of above sequents", start, stop);
                 }
-                HashMap<String, Scope.ResolvedRule> definedRules = new HashMap<>();
+                HashMap<String, RuleSignature> definedRules = new HashMap<>();
                 for (int i = 0; i < above.size(); i++) {
-                    definedRules.put(above.get(i), new Scope.ResolvedRule.KnownRuleSignature(new RuleSignature(List.of(), rs.above().get(i))));
+                    definedRules.put(above.get(i), new RuleSignature(List.of(), rs.above().get(i)));
                 }
                 var freeVariables = new HashMap<String, RuleSignature.SequentParameter>();
                 var numberedParams = new HashMap<>(rs.below().numberedParams());
@@ -310,82 +310,27 @@ public sealed interface Expression {
             List<RuleSignature.Sequent> above;
 
             {
+
                 var resolved = scope.resolveRule(rule);
-                if (resolved.isEmpty() && !(resolved.get() instanceof Scope.ResolvedRule.KnownRuleSignature)) {
+                if (resolved.isEmpty()) {
                     throw new TypeCheckException("cannot resolve symbol \"" + rule + "\" as a rule", start, stop);
                 }
-                RuleSignature resolvedRule = ((Scope.ResolvedRule.KnownRuleSignature) resolved.get()).signature();
-                var ruleNumberedParams = resolvedRule.below().numberedParams();
-                // Perform variadic arguments expansion if necessary
-                // This will change numbered params, e.g.
-                // if args are a b c and params are $1(?a), $2(*b) -> params will become $1(?a), $2(?b/1), $3(?b/2)
-                var numVariadic = ruleNumberedParams.values().stream().filter(p -> p.type().isVariadic()).count();
-                var numNonVariadic = ruleNumberedParams.size() - numVariadic;
-                int numAbove = resolvedRule.above().size();
-                if (numVariadic == 0) {
-                    below = resolvedRule.below();
-                    above = resolvedRule.above();
-                    int numParams = ruleNumberedParams.size();
-                    if (args.size() != numParams + numAbove) {
-                        throw new TypeCheckException(
-                            "wrong number of arguments for \"" + rule
-                            + "\": expected " + (numParams + numAbove) + " ("
-                            + numParams + " parameters and "
-                            + numAbove + " above sequents),"
-                            + " but got total of " + args.size(),
-                            start, stop
-                        );
-                    }
-                } else {
-                    var numVarArgs = args.size() - numAbove - numNonVariadic;
-                    if (numVarArgs < 0) {
-                        throw new TypeCheckException(
-                            "wrong number of arguments for \"" + rule
-                            + "\": expected at least " + (numNonVariadic + numAbove) + " ("
-                            + "at least " + numNonVariadic + " parameters and exactly "
-                            + numAbove + " above sequents),"
-                            + " but got total of " + args.size(),
-                            start, stop
-                        );
-                    } else if (numVarArgs % numVariadic != 0) {
-                        throw new TypeCheckException(
-                            "wrong number of arguments for \"" + rule
-                            + "\": the rule has " + numVariadic + " variadic parameters,"
-                            + " so the number of arguments corresponding to the variadic parameters"
-                            + " must be divisible by " + numVariadic
-                            + ", but received " + numVarArgs + " arguments excluding non-variadic parameters",
-                            start, stop
-                        );
-                    } else {
-                        // check how many arguments are themselves variadic parameters
-                        var numArgsThatAreVariadicParams = 0;
-                        for (var i = 0; i < args.size() - numAbove; i++) {
-                            if (args.get(i) instanceof Symbol s) {
-                                var resolvedVariable = scope.resolveVariable(s.symbol());
-                                if (resolvedVariable.isPresent() && resolvedVariable.get().type().isVariadic()) {
-                                    numArgsThatAreVariadicParams++;
-                                }
-                            }
-                        }
-                        if (numArgsThatAreVariadicParams == numVariadic && numVarArgs == numVariadic) {
-                            // all args are themselves variadic parameters AND there is one argument per parameter
-                            // no expansion needed, proceed normally
-                            below = resolvedRule.below();
-                            above = resolvedRule.above();
-                        } else if (numArgsThatAreVariadicParams == 0) {
-                            // no variadic variables as arguments, do expansion
-                            below = resolvedRule.below().expandVariadic(numVarArgs / numVariadic);
-                            above = resolvedRule.above().stream().map(s -> s.expandVariadic(numVarArgs / numVariadic)).toList();
-                        }
-                        else {
-                            throw new TypeCheckException(
-                                "cannot mix variadic and non-variadic variables in the arguments to \""
-                                + rule + "\": expected exactly " + numVariadic + " variadic variables, got " + numArgsThatAreVariadicParams,
-                                start, stop
-                            );
+                RuleSignature resolvedRule = resolved.get();
+
+                // check how many arguments are themselves variadic parameters
+                var numArgsThatAreVariadicParams = 0;
+                for (var i = 0; i < args.size() - resolvedRule.above().size(); i++) {
+                    if (args.get(i) instanceof Symbol s) {
+                        var resolvedVariable = scope.resolveVariable(s.symbol());
+                        if (resolvedVariable.isPresent() && resolvedVariable.get().type().isVariadic()) {
+                            numArgsThatAreVariadicParams++;
                         }
                     }
                 }
+
+                resolvedRule = resolvedRule.expandVariadicForArgumentCount(args.size(), numArgsThatAreVariadicParams, rule, start, stop);
+                above = resolvedRule.above();
+                below = resolvedRule.below();
             }
 
             // those args that are variadic need to be spliced in Scheme so that the called rule gets the right number of args
@@ -572,9 +517,9 @@ public sealed interface Expression {
             if (expectedType instanceof RuleSignature rs) {
                 var resolved = scope.resolveRule(symbol);
                 try {
-                    if (resolved.isPresent() && resolved.get() instanceof Scope.ResolvedRule.KnownRuleSignature rrs) {
-                        var unification = rs.unify(rrs.signature(), scope);
-                        var newType = rrs.signature().substituteSequentUnificationResult(unification, scope);
+                    if (resolved.isPresent() && resolved.get() instanceof RuleSignature rrs) {
+                        var unification = rs.unify(rrs, scope);
+                        var newType = rrs.substituteSequentUnificationResult(unification, scope);
                         this.type = Optional.of(newType);
                         return new TypeCheckResult(newType, unification);
                     } else {
