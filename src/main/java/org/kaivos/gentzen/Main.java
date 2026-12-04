@@ -50,6 +50,7 @@ public class Main {
             printHelp(1);
         }
     }
+
     public static void main(String[] args) throws IOException {
         var metaNamespace = new MetaNamespace();
         var argsDeque = new ArrayDeque<>(List.of(args));
@@ -79,24 +80,24 @@ public class Main {
 
     private static Optional<String> loadTest(MetaNamespace metaNamespace, String name) {
         Namespace namespace = metaNamespace.getNamespace(name);
-        if (namespace.loadFile(name)) {
-            var list = namespace.toScheme();
-            list.addFirst("""
-                (library (gentzen)
-                  (export list-head)
-                  (import (rnrs))
-
-                  (define list-head
-                    (lambda (ls n)
-                      (if (= n 0)
-                          '()
-                          (cons (car ls) (list-head (cdr ls) (- n 1)))))))
-                """.stripIndent());
-            list.add("(import (" + name + "))");
-            list.add("(call/cc (lambda (c) (g/main 'iosys c)))");
-            return Optional.of(list.stream().collect(joining("\n")));
-        } else {
-            return Optional.empty();
+        if (!namespace.isLoaded()) {
+            namespace.loadFile(name);
         }
+        var list = namespace.toScheme();
+        list.addFirst("""
+            (library (gentzen)
+                (export list-head)
+                (import (rnrs))
+
+                (define list-head
+                (lambda (ls n)
+                    (if (= n 0)
+                        '()
+                        (cons (car ls) (list-head (cdr ls) (- n 1)))))))
+            """.stripIndent());
+        list.add("(import (" + name + "))");
+        list.add("(call/cc (lambda (c) (g/main 'iosys c)))");
+        return Optional.of(list.stream().collect(joining("\n")));
+
     }
 }

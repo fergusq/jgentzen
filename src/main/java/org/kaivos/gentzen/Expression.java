@@ -17,9 +17,7 @@ import org.antlr.v4.runtime.Token;
 
 import org.kaivos.gentzen.RuleSignature.SequentParameter;
 import org.kaivos.gentzen.RuleSignature.SequentUnificationResult;
-import org.kaivos.gentzen.exceptions.ExpressionTypeUnificationException;
-import org.kaivos.gentzen.exceptions.RuleSignatureUnificationException;
-import org.kaivos.gentzen.exceptions.SequentUnificationException;
+import org.kaivos.gentzen.exceptions.TypeUnificationException;
 import org.kaivos.gentzen.exceptions.TypeCheckException;
 
 public sealed interface Expression {
@@ -149,14 +147,14 @@ public sealed interface Expression {
                 if (above.size() != rs.above().size()) {
                     throw new TypeCheckException("rule declaration and rule definition must have the same number of above sequents", start, stop);
                 }
-                HashMap<String, RuleSignature> definedRules = new HashMap<>();
+                HashMap<String, Scope.ResolvedRule> definedRules = new HashMap<>();
                 for (int i = 0; i < above.size(); i++) {
-                    definedRules.put(above.get(i), new RuleSignature(List.of(), rs.above().get(i)));
+                    definedRules.put(above.get(i), new Scope.ResolvedRule.KnownRuleSignature(new RuleSignature(List.of(), rs.above().get(i))));
                 }
-                var boundVariables = new HashMap<String, Scope.Variable>();
+                var freeVariables = new HashMap<String, RuleSignature.SequentParameter>();
                 var numberedParams = new HashMap<>(rs.below().numberedParams());
-                if (rs.below().boundParams().size() != 0) throw new RuntimeException();
-                var boundParams = new HashMap<>(rs.below().boundParams()); // should be empty
+                if (rs.below().freeVariables().size() != 0) throw new RuntimeException();
+                var freeParams = new HashMap<>(rs.below().freeVariables()); // should be empty
                 var ignoredParams = new HashMap<String, SequentParameter>();
                 var contextVars = rs.below().contextVars();
                 for (int i = 0; i < params.size(); i++) {
@@ -164,9 +162,9 @@ public sealed interface Expression {
                         if (!params.get(i).startsWith("_")) {
                             var isInput = numberedParams.get(i+1).input();
                             var variableType = numberedParams.get(i+1).type();
-                            var variable = new Scope.Variable(params.get(i), isInput, variableType, variableType.isVariadic());
-                            boundVariables.put(params.get(i), variable);
-                            boundParams.put(params.get(i), numberedParams.get(i+1));
+                            var variable = new RuleSignature.SequentParameter(variableType, isInput);
+                            freeVariables.put(params.get(i), variable);
+                            freeParams.put(params.get(i), numberedParams.get(i+1));
                         } else {
                             ignoredParams.put(params.get(i), numberedParams.get(i+1));
                         }
@@ -178,28 +176,28 @@ public sealed interface Expression {
                 if (numberedParams.size() > 0 ) {
                     throw new TypeCheckException("rule definition is missing " + (numberedParams.size()) + " parameters from " + rs.toGentzen(), start, stop);
                 }
-                var subScope = new Scope(scope, definedRules, Map.of(), boundVariables);
+                var subScope = new Scope(scope, definedRules, Map.of(), freeVariables);
                 var subExpectedType = new RuleSignature(
                     List.of(),
-                    new RuleSignature.Sequent(numberedParams, boundParams, contextVars)
+                    new RuleSignature.Sequent(numberedParams, freeParams, contextVars)
                 );
                 var bodyType = body.typeCheck(subScope, subExpectedType);
                 if (bodyType.type() instanceof RuleSignature bodyRs) {
                     if (bodyRs.below().numberedParams().size() != 0) throw new RuntimeException();
                     var newNumberedParams = new HashMap<>(bodyRs.below().numberedParams()); // should be empty
-                    var newBoundParams = new HashMap<>(bodyRs.below().boundParams());
+                    var newFreeVariables = new HashMap<>(bodyRs.below().freeVariables());
                     var newContextVars = bodyRs.below().contextVars();
                     for (int i = 0; i < params.size(); i++) {
-                        if (newBoundParams.containsKey(params.get(i))) {
-                            newNumberedParams.put(i+1, newBoundParams.get(params.get(i)));
-                            newBoundParams.remove(params.get(i));
+                        if (newFreeVariables.containsKey(params.get(i))) {
+                            newNumberedParams.put(i+1, newFreeVariables.get(params.get(i)));
+                            newFreeVariables.remove(params.get(i));
                         } else if (ignoredParams.containsKey(params.get(i))) {
                             newNumberedParams.put(i+1, ignoredParams.get(params.get(i)));
                         }
                     }
                     var newType = new RuleSignature(
                         rs.above(),
-                        new RuleSignature.Sequent(newNumberedParams, newBoundParams, newContextVars)
+                        new RuleSignature.Sequent(newNumberedParams, newFreeVariables, newContextVars)
                     );
                     //System.err.println(this.toGentzen());
                     //System.err.println(" got: " + newType.toGentzen());
@@ -210,7 +208,7 @@ public sealed interface Expression {
                         //System.out.println("\\unify received: " + bodyType.unification());
                         this.type = Optional.of(newType);
                         return new TypeCheckResult(newType, unification.mergeWith(bodyType.unification(), scope));
-                    } catch (ExpressionTypeUnificationException | SequentUnificationException | RuleSignatureUnificationException e) {
+                    } catch (TypeUnificationException e) {
                         throw new TypeCheckException(
                             "type mismatch: "
                             + "expected " + expectedType.toGentzen()
@@ -312,11 +310,11 @@ public sealed interface Expression {
             List<RuleSignature.Sequent> above;
 
             {
-                Optional<RuleSignature> resolved = scope.resolveRule(rule);
-                if (resolved.isEmpty()) {
+                var resolved = scope.resolveRule(rule);
+                if (resolved.isEmpty() && !(resolved.get() instanceof Scope.ResolvedRule.KnownRuleSignature)) {
                     throw new TypeCheckException("cannot resolve symbol \"" + rule + "\" as a rule", start, stop);
                 }
-                RuleSignature resolvedRule = resolved.get().withInstance(Scope.nextCounter());
+                RuleSignature resolvedRule = ((Scope.ResolvedRule.KnownRuleSignature) resolved.get()).signature();
                 var ruleNumberedParams = resolvedRule.below().numberedParams();
                 // Perform variadic arguments expansion if necessary
                 // This will change numbered params, e.g.
@@ -364,7 +362,7 @@ public sealed interface Expression {
                         for (var i = 0; i < args.size() - numAbove; i++) {
                             if (args.get(i) instanceof Symbol s) {
                                 var resolvedVariable = scope.resolveVariable(s.symbol());
-                                if (resolvedVariable.isPresent() && resolvedVariable.get().variadic()) {
+                                if (resolvedVariable.isPresent() && resolvedVariable.get().type().isVariadic()) {
                                     numArgsThatAreVariadicParams++;
                                 }
                             }
@@ -395,7 +393,7 @@ public sealed interface Expression {
             for (var i = 0; i < args.size() - above.size(); i++) {
                 if (args.get(i) instanceof Symbol s) {
                     var resolvedVariable = scope.resolveVariable(s.symbol());
-                    if (resolvedVariable.isPresent() && resolvedVariable.get().variadic()) {
+                    if (resolvedVariable.isPresent() && resolvedVariable.get().type().isVariadic()) {
                         variadicArgs.add(s.symbol());
                     }
                 }
@@ -403,11 +401,11 @@ public sealed interface Expression {
             splicedArgs = Optional.of(variadicArgs);
 
             var numberedParams = below.numberedParams();
-            var newBoundParams = new HashMap<>(below.boundParams());
-            var newScopeVars = new HashMap<String, Scope.Variable>();
+            var newFreeVariables = new HashMap<>(below.freeVariables());
+            var newScopeVars = new HashMap<String, RuleSignature.SequentParameter>();
             var flippedToOutput = new HashSet<String>();
             var flippedVars = new HashSet<String>();
-            //System.err.println("initially bound: " + newBoundParams);
+            //System.err.println("initially free: " + newFreeVariables);
             var unification = new RuleSignature.SequentUnificationResult(Map.of(), Map.of());
             for (int i = 0; i < numberedParams.size(); i++) {
                 if (numberedParams.containsKey(i+1)) {
@@ -416,16 +414,16 @@ public sealed interface Expression {
                         TypeCheckResult tcr;
 
                         // Implicit negation
-                        //var etParam = et.below().boundParams().get(s.symbol());
+                        //var etParam = et.below().freeVariables().get(s.symbol());
                         var etParam = scope.resolveVariable(s.symbol());
                         if (etParam.isPresent()) {
                             if (etParam.get().input() != param.input()) {
                                 // Flip input/output flag and add negation
                                 var flippedType = new ExpressionType.Not(param.type());
 
-                                // bound params flow downwards, scope upwards, they get flipped with each other
-                                newBoundParams.put(s.symbol(), new SequentParameter(flippedType, !param.input()));
-                                newScopeVars.put(s.symbol(), new Scope.Variable(s.symbol(), param.input(), param.type(), etParam.get().variadic()));
+                                // free params flow downwards, scope upwards, they get flipped with each other
+                                newFreeVariables.put(s.symbol(), new SequentParameter(flippedType, !param.input()));
+                                newScopeVars.put(s.symbol(), new RuleSignature.SequentParameter(param.type(), param.input()));
 
                                 if (param.input()) flippedToOutput.add(s.symbol());
                                 flippedVars.add(s.symbol());
@@ -433,17 +431,17 @@ public sealed interface Expression {
                             } else {
                                 tcr = args.get(i).typeCheck(scope, param.type());
                                 var checkedType = (ExpressionType) tcr.type;
-                                newBoundParams.put(s.symbol(), new SequentParameter(checkedType, param.input()));
+                                newFreeVariables.put(s.symbol(), new SequentParameter(checkedType, param.input()));
                             }
                         } else {
                             // This is going to fail later
                             tcr = args.get(i).typeCheck(scope, param.type());
                             var checkedType = (ExpressionType) tcr.type;
-                            newBoundParams.put(s.symbol(), new SequentParameter(checkedType, param.input()));
+                            newFreeVariables.put(s.symbol(), new SequentParameter(checkedType, param.input()));
                         }
                         try {
                             unification = unification.mergeWith(tcr.unification(), scope);
-                        } catch (ExpressionTypeUnificationException e) {
+                        } catch (TypeUnificationException e) {
                             throw new TypeCheckException(
                                 "type mismatch: expected argument " + (i+1)
                                 + " of \"" + rule + "\" to be " + param.type().substitute(unification.typeUnification()).toGentzen()
@@ -463,12 +461,12 @@ public sealed interface Expression {
                 var type = new RuleSignature(List.of(), above.get(i));
                 RuleSignature rs = null;
                 try {
-                    type = type.substitute(unification, scope, true);
+                    type = type.substituteSequentUnificationResult(unification, scope, true);
                     var value = args.get(i + numberedParams.size());
                     var tcr = value.typeCheck(newScope, type);
                     rs = (RuleSignature) tcr.type;
                     unification = unification.mergeWith(tcr.unification(), scope).mergeWith(rs.unify(type, scope), scope);
-                } catch (ExpressionTypeUnificationException | SequentUnificationException | RuleSignatureUnificationException e) {
+                } catch (TypeUnificationException e) {
                     throw new TypeCheckException(
                         "type mismatch:"
                         + " expected above sequent " + (i+1) + " of \"" + rule + "\" to be " + type.toGentzen()
@@ -489,23 +487,23 @@ public sealed interface Expression {
 
             var newType = new RuleSignature(
                 List.of(),
-                new RuleSignature.Sequent(Map.of(), newBoundParams, below.contextVars())
+                new RuleSignature.Sequent(Map.of(), newFreeVariables, below.contextVars())
             );
 
             // Weakening
             /*et = et.substitute(unification, scope);
-            var newExpectedBoundParams = new HashMap<>(et.below().boundParams());
-            newExpectedBoundParams.keySet().removeIf(k -> !newBoundParams.containsKey(k));
+            var newExpectedFreeVariables = new HashMap<>(et.below().freeVariables());
+            newExpectedFreeVariables.keySet().removeIf(k -> !newFreeVariables.containsKey(k));
             et = new RuleSignature(
                 et.above(),
-                new RuleSignature.Sequent(et.below().numberedParams(), newExpectedBoundParams, et.below().contextVars())
+                new RuleSignature.Sequent(et.below().numberedParams(), newExpectedFreeVariables, et.below().contextVars())
             );*/
 
             try {
-                newType = newType.substitute(unification, scope);
+                newType = newType.substituteSequentUnificationResult(unification, scope);
                 unification = unification.mergeWith(newType.unify(et, scope), scope);
-                newType = newType.substitute(unification, scope);
-            } catch (ExpressionTypeUnificationException | SequentUnificationException | RuleSignatureUnificationException e) {
+                newType = newType.substituteSequentUnificationResult(unification, scope);
+            } catch (TypeUnificationException e) {
                 throw new TypeCheckException(
                     "type mismatch: expected below sequent of " + rule + " to be " + et.toGentzen()
                     + ", but the below sequent was inferred to have type " + newType.toGentzen()
@@ -572,34 +570,36 @@ public sealed interface Expression {
         @Override
         public TypeCheckResult typeCheck(Scope scope, Type expectedType) throws TypeCheckException {
             if (expectedType instanceof RuleSignature rs) {
-                Optional<RuleSignature> resolved = scope.resolveRule(symbol);
-                if (resolved.isEmpty()) {
-                    throw new TypeCheckException("cannot resolve symbol \"" + symbol + "\" as a rule", start, stop);
-                }
+                var resolved = scope.resolveRule(symbol);
                 try {
-                    var unification = rs.unify(resolved.get(), scope);
-                    var newType = resolved.get().substitute(unification, scope);
-                    this.type = Optional.of(newType);
-                    return new TypeCheckResult(newType, unification);
-                } catch (ExpressionTypeUnificationException | SequentUnificationException | RuleSignatureUnificationException e) {
+                    if (resolved.isPresent() && resolved.get() instanceof Scope.ResolvedRule.KnownRuleSignature rrs) {
+                        var unification = rs.unify(rrs.signature(), scope);
+                        var newType = rrs.signature().substituteSequentUnificationResult(unification, scope);
+                        this.type = Optional.of(newType);
+                        return new TypeCheckResult(newType, unification);
+                    } else {
+                        throw new TypeCheckException("cannot resolve symbol \"" + symbol + "\" as a rule", start, stop);
+                    }
+                } catch (TypeUnificationException e) {
                     throw new TypeCheckException("type mismatch: expected " + expectedType.toGentzen() + ", but the inferred type of the rule \"" + symbol + "\" was " + resolved.get().toGentzen(), e, start, stop);
                 }
             } else {
                 var et = (ExpressionType) expectedType;
-                Optional<Scope.Variable> resolved = scope.resolveVariable(symbol);
+                Optional<RuleSignature.SequentParameter> resolved = scope.resolveVariable(symbol);
                 if (resolved.isEmpty()) {
                     throw new TypeCheckException("cannot resolve symbol \"" + symbol + "\" as a variable", start, stop);
                 }
+                var variable = resolved.get();
                 try {
                     //System.err.println(this.toGentzen());
                     //System.err.println(" got: " + resolved.get().toGentzen());
                     //System.err.println(" expected: " + expectedType.toGentzen());
-                    var unification = et.unify(resolved.get().type(), scope);
-                    var newType = resolved.get().type().substitute(unification);
+                    var unification = et.unify(variable.type(), scope);
+                    var newType = variable.type().substitute(unification);
                     this.type = Optional.of(newType);
                     return new TypeCheckResult(newType, new RuleSignature.SequentUnificationResult(unification, Map.of()));
-                } catch (ExpressionTypeUnificationException e) {
-                    throw new TypeCheckException("type mismatch: expected " + expectedType.toGentzen() + ", but the inferred type of the variable \"" + symbol + "\" was " + resolved.get().type().toGentzen(), e, start, stop);
+                } catch (TypeUnificationException e) {
+                    throw new TypeCheckException("type mismatch: expected " + expectedType.toGentzen() + ", but the inferred type of the variable \"" + symbol + "\" was " + variable.type().toGentzen(), e, start, stop);
                 }
             }
         }
@@ -646,7 +646,7 @@ public sealed interface Expression {
                 try {
                     var unification = rs.unify(type, scope);
                     return new TypeCheckResult(type, unification);
-                } catch (ExpressionTypeUnificationException | SequentUnificationException | RuleSignatureUnificationException e) {
+                } catch (TypeUnificationException e) {
                     throw new TypeCheckException("type error", e, start, stop);
                 }
             } else {
@@ -656,20 +656,10 @@ public sealed interface Expression {
     }
 
     public final class StringLiteral extends Literal {
-        /** () / (|- $1(.. |\|)) */
-        public static final RuleSignature LITERAL_TYPE = new RuleSignature(
-            List.of(),
-            new RuleSignature.Sequent(
-                Map.of(1, new SequentParameter(new ExpressionType.List(new ExpressionType.Nat()), false)),
-                Map.of(),
-                List.of()
-            )
-        );
-
         private String literal;
 
         public StringLiteral(String literal, Token start, Token stop) {
-            super(LITERAL_TYPE, start, stop);
+            super(CompileTimeExpression.StringLiteral.LITERAL_TYPE, start, stop);
             this.literal = Objects.requireNonNull(literal);
         }
 
@@ -685,20 +675,10 @@ public sealed interface Expression {
     }
 
     public final class NaturalLiteral extends Literal {
-        /** () / (|- $1(|\|)) */
-        public static final RuleSignature LITERAL_TYPE = new RuleSignature(
-            List.of(),
-            new RuleSignature.Sequent(
-                Map.of(1, new SequentParameter(new ExpressionType.Nat(), false)),
-                Map.of(),
-                List.of()
-            )
-        );
-
         private int literal;
 
         public NaturalLiteral(int literal, Token start, Token stop) {
-            super(LITERAL_TYPE, start, stop);
+            super(CompileTimeExpression.NaturalLiteral.LITERAL_TYPE, start, stop);
             this.literal = literal;
         }
 

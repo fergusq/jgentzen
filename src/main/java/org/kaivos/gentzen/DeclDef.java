@@ -28,7 +28,7 @@ public sealed interface DeclDef {
         }
     }
 
-    public record RuleDefinition(String name, Expression body, Token start, Token stop) implements DeclDef {
+    public record RuleDefinition(String name, CompileTimeExpression<?> body, Token start, Token stop) implements DeclDef {
         @Override
         public void register(Namespace namespace) throws DeclarationException, CompilationException {
             namespace.addRuleDef(this);

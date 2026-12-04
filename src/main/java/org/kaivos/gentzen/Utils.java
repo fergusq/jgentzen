@@ -1,13 +1,40 @@
 package org.kaivos.gentzen;
 
 import java.util.stream.Collectors;
+import java.util.stream.Gatherers;
+import java.util.stream.Stream;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.stream.Collector;
 
 public final class Utils {
+    public record Pair<A, B>(A first, B second) {
+        public Map.Entry<A, B> toEntry() {
+            return Map.entry(first, second);
+        }
+    }
+
     public static <T extends Map.Entry<? extends K, ? extends U>, K, U> Collector<T, ?, Map<K, U>> fromEntries() {
         return Collectors.<T, K, U>toMap(Map.Entry::getKey, Map.Entry::getValue);
+    }
+
+    public static <A, B> List<Pair<A, B>> zip(List<A> a, List<B> b) {
+        var result = new ArrayList<Pair<A, B>>();
+        for (var i = 0; i < Math.min(a.size(), b.size()); i++) {
+            result.add(new Pair<A, B>(a.get(i), b.get(i)));
+        }
+        return result;
+    }
+
+    public static <T> Stream<Pair<Integer, T>> enumerate(Stream<T> stream) {
+        return stream.sequential().gather(
+            Gatherers.scan(
+                () -> null,
+                (p, k) -> p == null ? new Pair<>(0, k) : new Pair<>(p.first() + 1, k)
+            )
+        );
     }
 
     public static String parseString(String string) {

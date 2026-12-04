@@ -29,7 +29,7 @@ import org.antlr.v4.runtime.Token;
 import org.antlr.v4.runtime.atn.ATNConfigSet;
 import org.antlr.v4.runtime.dfa.DFA;
 import org.kaivos.gentzen.exceptions.CompilationException;
-import org.kaivos.gentzen.exceptions.ExpressionTypeUnificationException;
+import org.kaivos.gentzen.exceptions.TypeUnificationException;
 import org.kaivos.gentzen.exceptions.TypeCheckException;
 import org.kaivos.gentzen.parser.GentzenLexer;
 import org.kaivos.gentzen.parser.GentzenParser;
@@ -65,10 +65,12 @@ public class Namespace {
     private HashMap<String, DefinedDeclDef<Rule>> definedRules;
     private HashMap<String, DefinedDeclDef<DefinedType>> definedTypes;
     private ArrayList<DefinedDeclDef<Typeclass>> typeclasses;
+    private HashMap<String, Expression> typeCheckedCutEliminationRules;
     private HashMap<String, Namespace> importedFiles;
     private HashMap<String, ExportType> exportedSymbols;
     private ArrayList<String> rawScheme;
     private ArrayList<CompilationException> errors;
+    private boolean loaded;
 
     private Namespace(String name, MetaNamespace metaNamespace) {
         this.name = name;
@@ -76,10 +78,12 @@ public class Namespace {
         definedRules = new HashMap<>();
         definedTypes = new HashMap<>();
         typeclasses = new ArrayList<>();
+        typeCheckedCutEliminationRules = new HashMap<>();
         importedFiles = new HashMap<>();
         exportedSymbols = new HashMap<>();
         rawScheme = new ArrayList<>();
         errors = new ArrayList<>();
+        loaded = false;
     }
 
     public void addRuleDecl(DeclDef.RuleDeclaration decl) throws DuplicateException {
@@ -90,7 +94,7 @@ public class Namespace {
         definedRules.put(rule.getName(), new DefinedDeclDef<Rule>(decl, rule));
     }
 
-    public void addRuleDef(DeclDef.RuleDefinition def) throws MissingException, DuplicateException, TypeCheckException {
+    public void addRuleDef(DeclDef.RuleDefinition def) throws DeclarationException, TypeCheckException {
         var name = def.name();
         var body = def.body();
         if (!definedRules.containsKey(name)) {
@@ -100,8 +104,12 @@ public class Namespace {
         if (rule.instance().getBody().isPresent()) {
             throw new DuplicateException(def, "duplicate definition of " + name);
         }
-        rule.instance().setBody(body);
-        body.typeCheck(toScope(), rule.instance().getSignature());
+        if (!body.getTypeVars().isEmpty()) {
+            throw new DeclarationException(def, "rule definition of " + name + " contains type variables");
+        }
+        var exprBody = body.toExpression();
+        rule.instance().setBody(exprBody);
+        exprBody.typeCheck(toScope(), rule.instance().getSignature());
     }
 
     public void addTypeAlias(DeclDef.TypeAliasDecl decl) throws DuplicateException {
@@ -122,7 +130,16 @@ public class Namespace {
         typeclasses.add(new DefinedDeclDef<>(decl, decl.typeclass()));
 
         // The inner scope only adds non-exported rules since
-        var scope = new Scope(toScope(), decl.typeclass().classRules(), Map.of(), Map.of());
+        var scope = new Scope(
+            toScope(),
+            decl.typeclass().classRules().entrySet()
+                .stream().collect(toMap(
+                    e -> e.getKey(),
+                    e-> new Scope.ResolvedRule.KnownRuleSignature(e.getValue())
+                )),
+            Map.of(),
+            Map.of()
+        );
 
         var allRules = decl.typeclass().classRules();
         for (var cutEliminationRule : decl.typeclass().cutEliminationRules()) {
@@ -162,7 +179,12 @@ public class Namespace {
             var expectedBelowContextVars = new ArrayList<RuleSignature.ContextVarParameter>();
             expectedBelowContextVars.addAll(primaryRule.below().contextVars());
             expectedBelowContextVars.addAll(secondaryRule.below().contextVars());
-            cutEliminationRule.body().typeCheck(
+            if (!cutEliminationRule.body().getTypeVars().isEmpty()) {
+                throw new DeclarationException(decl, "cut elimination rule " + cutEliminationRule.nameToGentzen() + " contans free type variables");
+            }
+            var cerExpr = cutEliminationRule.body().toExpression();
+            typeCheckedCutEliminationRules.put(decl.typeclass().name() + "::" + cutEliminationRule.nameToGentzen(), cerExpr);
+            cerExpr.typeCheck(
                 scope,
                 new RuleSignature(
                     expectedAbove,
@@ -198,7 +220,7 @@ public class Namespace {
                         classRule.getKey(),
                         new DefinedDeclDef<Rule>(decl, new Rule(classRule.getKey(), signature))
                     );
-                } catch (ExpressionTypeUnificationException ex) {
+                } catch (TypeUnificationException ex) {
                     throw new CompilationException(ex);
                 }
             }
@@ -243,11 +265,18 @@ public class Namespace {
         rawScheme.add(text);
     }
 
+    public boolean isLoaded() {
+        return loaded;
+    }
+
     public boolean loadText(String text) {
         return loadCharStream(CharStreams.fromString(text));
     }
 
     public boolean loadFile(String file) {
+        if (loaded) {
+            throw new RuntimeException("namespace " + name + " is already loaded");
+        }
         Path target = Path.of(file + ".gentzen");
         Path rawSchemeTarget = Path.of(file + ".ss");
         for (var path : metaNamespace.getCompilerOptions().getSearchPaths()) {
@@ -259,6 +288,7 @@ public class Namespace {
                         addRawScheme(Files.readString(resolvedRawScheme));
                     } catch (IOException ex) {
                         ex.printStackTrace();
+                        loaded = true;
                         return false;
                     }
                 }
@@ -268,19 +298,27 @@ public class Namespace {
 
         // not found
         System.err.println("failed to load " + file + ": not found in any of the search paths " + metaNamespace.getCompilerOptions().getSearchPaths().toString());
+        loaded = true;
         return false;
     }
 
     public boolean loadPath(Path target) {
+        if (loaded) {
+            throw new RuntimeException("namespace " + name + " is already loaded");
+        }
         try {
             return loadCharStream(CharStreams.fromPath(target));
         } catch (IOException ex) {
             ex.printStackTrace();
+            loaded = true;
             return false;
         }
     }
 
     private boolean loadCharStream(CharStream stream) {
+        if (loaded) {
+            throw new RuntimeException("namespace " + name + " is already loaded");
+        }
         boolean success = true;
         try {
             GentzenLexer lexer = new GentzenLexer(stream);
@@ -356,6 +394,7 @@ public class Namespace {
             }
         }
 
+        loaded = true;
         return success;
     }
 
@@ -461,7 +500,7 @@ public class Namespace {
         rules.putAll(definedRules);
         types.putAll(definedTypes);
         return new Scope(
-            rules.entrySet().stream().collect(toMap(Map.Entry::getKey, e -> e.getValue().instance().getSignature())),
+            rules.entrySet().stream().collect(toMap(Map.Entry::getKey, e -> new Scope.ResolvedRule.KnownRuleSignature(e.getValue().instance().getSignature()))),
             types.entrySet().stream().collect(toMap(Map.Entry::getKey, e -> e.getValue().instance())),
             Map.of()
         );
@@ -609,7 +648,8 @@ public class Namespace {
                 if (rules.containsKey(cer.primaryRule()) && rules.containsKey(cer.secondaryRule())) {
                     var mangledCerName = cer.primaryRule() + "$" + cer.primaryArg() + "/" + cer.secondaryRule() + "$" + cer.secondaryArg();
                     lines.add("  ; " + cer.toGentzen());
-                    lines.add("  (define " + mangledCerName + "\n    " + cer.body().toScheme() + ")");
+                    var typeCheckedCerBody = typeCheckedCutEliminationRules.get(dtc.instance().name() + "::" + cer.nameToGentzen());
+                    lines.add("  (define " + mangledCerName + "\n    " + typeCheckedCerBody.toScheme() + ")");
                     lines.add("");
                 }
             }

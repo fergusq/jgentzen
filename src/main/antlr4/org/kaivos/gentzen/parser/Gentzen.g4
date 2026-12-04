@@ -5,10 +5,10 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
 
+import org.kaivos.gentzen.CompileTimeExpression;
 import org.kaivos.gentzen.DeclDef;
 import org.kaivos.gentzen.DefinedType;
 import org.kaivos.gentzen.ExportType;
-import org.kaivos.gentzen.Expression;
 import org.kaivos.gentzen.ExpressionType;
 import org.kaivos.gentzen.Kind;
 import org.kaivos.gentzen.Rule;
@@ -114,32 +114,33 @@ simpleType returns [ExpressionType typ] :
     | '!' IDENT {$typ = new ExpressionType.Atomic($IDENT.text);}
     | name=IDENT {$typ = new ExpressionType.CustomType($name.text);}
     | '?' IDENT {$typ = new ExpressionType.TypeVar($IDENT.text, false, 0);}
-    | '*' IDENT {$typ = new ExpressionType.TypeVar($IDENT.text, true, 0);};
+    | '*' IDENT {$typ = new ExpressionType.TypeVar($IDENT.text, true, 0);}
+    | '{' expression '}' {$typ = new ExpressionType.RuleBodyType($expression.expr);};
 
-expression returns [Expression expr = null] :
-    (expressionTermLeft '+' {$expr = $expressionTermLeft.expr;})?
-    expressionTermRight {$expr = $expr == null ? $expressionTermRight.expr : new Expression.Application("cut", List.of($expr, $expressionTermRight.expr), $expressionTermLeft.start, $expressionTermRight.stop);}
+expression returns [CompileTimeExpression<?> expr = null] :
+    (expressionTermLeft plus='+' {$expr = $expressionTermLeft.expr;})?
+    expressionTermRight {$expr = $expr == null ? $expressionTermRight.expr : new CompileTimeExpression.Pass(new CompileTimeExpression.Symbol("cut", $plus, $plus), List.of($expr, $expressionTermRight.expr), $expressionTermLeft.start, $expressionTermRight.stop);}
     ;
 
-expressionTermLeft returns [Expression expr] :
+expressionTermLeft returns [CompileTimeExpression<?> expr] :
     expressionArg {$expr = $expressionArg.expr;}
     | application {$expr = $application.app;};
 
-expressionTermRight returns [Expression expr] :
+expressionTermRight returns [CompileTimeExpression<?> expr] :
     expressionArg {$expr = $expressionArg.expr;}
     | application {$expr = $application.app;}
     | arule {$expr = $arule.ar;};
 
-expressionArg returns [Expression expr] :
+expressionArg returns [CompileTimeExpression<?> expr] :
     symbol {$expr = $symbol.sym;}
-    | STRING {$expr = new Expression.StringLiteral($STRING.text, $STRING, $STRING);}
-    | NUM {$expr = new Expression.NaturalLiteral(Integer.parseInt($NUM.text), $NUM, $NUM);}
-    | CHAR {$expr = new Expression.NaturalLiteral($CHAR.text.charAt(1), $CHAR, $CHAR);}
+    | STRING {$expr = new CompileTimeExpression.StringLiteral($STRING.text, $STRING, $STRING);}
+    | NUM {$expr = new CompileTimeExpression.NaturalLiteral(Integer.parseInt($NUM.text), $NUM, $NUM);}
+    | CHAR {$expr = new CompileTimeExpression.NaturalLiteral($CHAR.text.charAt(1), $CHAR, $CHAR);}
     | '(' expression ')' {$expr = $expression.expr;};
 
-arule returns [Expression ar] :
-    open='[' below=identlist ']' body=aruleBody {$ar = new Expression.AnonymousRule(List.of(), $below.list, $body.expr, $open, $body.stop);}
-    | open='[' above=identlist '/' below=identlist ']' body=aruleBody {$ar = new Expression.AnonymousRule($above.list, $below.list, $body.expr, $open, $body.stop);};
+arule returns [CompileTimeExpression.Continuation ar] :
+    open='[' below=identlist ']' body=aruleBody {$ar = new CompileTimeExpression.Continuation(List.of(), $below.list, $body.expr, $open, $body.stop);}
+    | open='[' above=identlist '/' below=identlist ']' body=aruleBody {$ar = new CompileTimeExpression.Continuation($above.list, $below.list, $body.expr, $open, $body.stop);};
 
 identlist returns [ArrayList<String> list] :
     {$list = new ArrayList<>();}
@@ -149,21 +150,21 @@ identlist returns [ArrayList<String> list] :
     )
     ;
 
-aruleBody returns [Expression expr] :
+aruleBody returns [CompileTimeExpression<?> expr] :
     application {$expr = $application.app;}
     |
     left=expressionTermLeft
-    '+'
+    plus='+'
     right=expressionTermRight
-    {$expr = new Expression.Application("cut", List.of($left.expr, $right.expr), $left.start, $right.stop);}
+    {$expr = new CompileTimeExpression.Pass(new CompileTimeExpression.Symbol("cut", $plus, $plus), List.of($left.expr, $right.expr), $left.start, $right.stop);}
     ;
 
-symbol returns [Expression sym] :
-    IDENT {$sym = new Expression.Symbol($IDENT.text, $IDENT, $IDENT);};
+symbol returns [CompileTimeExpression.Symbol sym] :
+    IDENT {$sym = new CompileTimeExpression.Symbol($IDENT.text, $IDENT, $IDENT);};
 
-application returns [Expression app]
-    locals [ArrayList<Expression> args = new ArrayList<>()]
-    @after {$app = new Expression.Application($name.text, $args, $start, $stop);}
+application returns [CompileTimeExpression.Pass app]
+    locals [ArrayList<CompileTimeExpression<?>> args = new ArrayList<>()]
+    @after {$app = new CompileTimeExpression.Pass(new CompileTimeExpression.Symbol($name.text, $name, $name), $args, $start, $stop);}
     :
     name=IDENT {}
     (expressionArg {$args.add($expressionArg.expr);})*

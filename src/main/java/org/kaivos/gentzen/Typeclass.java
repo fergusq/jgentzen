@@ -15,7 +15,7 @@ public record Typeclass(
         int primaryArg,
         String secondaryRule,
         int secondaryArg,
-        Expression body
+        CompileTimeExpression<?> body
     ) {
         public String nameToGentzen() {
             return primaryRule + " $" + primaryArg + " " + secondaryRule + " $" + secondaryArg();
